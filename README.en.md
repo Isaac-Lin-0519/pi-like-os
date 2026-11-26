@@ -31,6 +31,8 @@ This document uses these terms. Each term has one meaning only.
 | Pi container | The "Raspberry Pi" that runs on your computer |
 | sim container | The program that supplies the virtual breadboard page |
 | Virtual breadboard | The web page http://localhost:8080 |
+| mcp container | The program that lets an AI control the virtual breadboard (an MCP server) |
+| AI client | Claude Code, Claude Desktop or Codex |
 | SD card | The location where the Pi container keeps its files. The software that you install is here |
 | Pi program | A Python program for a real Raspberry Pi (for example, a program that uses gpiozero) |
 | Terminal | "Terminal" on Mac, or "PowerShell" on Windows |
@@ -263,7 +265,101 @@ SPI is already on in the Pi container. In the Pi container, `raspi-config` only 
 
 ---
 
-## 10. SD card: keep your software
+## 10. Wire with an AI
+
+An AI can wire the circuit for you. You give the AI a requirement. The AI selects the GPIO pins and the parts, and wires them on the virtual breadboard.
+Then the AI gives you wiring steps. You follow the steps to wire a real breadboard.
+
+For example, you can tell the AI:
+
+> Press the button once: the LED comes on. Press it again: the LED goes off.
+
+The AI uses the mcp container to control the virtual breadboard. You do not need to install other software.
+First, start pi-like-os (section 3).
+
+### Claude Code
+
+1. Run Claude Code in the pi-like-os folder.
+2. Claude Code asks if it can use the MCP server `breadboard`. Allow it.
+3. Tell Claude your requirement.
+
+The settings are in `.mcp.json`. You do not need to change them.
+
+### Claude Desktop
+
+1. In Claude Desktop, click Settings → Developer → Edit Config. This opens `claude_desktop_config.json`.
+2. Add the text below. If the file already has `mcpServers`, add only the `breadboard` part.
+
+   Mac:
+
+   ```json
+   {
+     "mcpServers": {
+       "breadboard": {
+         "command": "/usr/local/bin/docker",
+         "args": ["exec", "-i", "pi-like-os-mcp-1", "node", "/opt/pisim/mcp/server.mjs"]
+       }
+     }
+   }
+   ```
+
+   Windows: change `"/usr/local/bin/docker"` to `"docker"`.
+
+3. Close Claude Desktop and open it again.
+4. Tell Claude your requirement.
+
+On a Mac, write the full path of docker. If you write only `docker`, Claude Desktop cannot find the command.
+
+### Codex
+
+1. Open `~/.codex/config.toml` (Windows: `%USERPROFILE%\.codex\config.toml`). If the file does not exist, make it.
+2. Add the text below:
+
+   ```toml
+   [mcp_servers.breadboard]
+   command = "docker"
+   args = ["exec", "-i", "pi-like-os-mcp-1", "node", "/opt/pisim/mcp/server.mjs"]
+   ```
+
+3. Start Codex again.
+
+These Codex settings are not tested yet. If they do not work, please report it.
+
+ChatGPT does not work. ChatGPT can only connect to MCP servers on the internet. It cannot connect to the virtual breadboard on your computer. Use Codex.
+
+### What the AI does
+
+1. The first time, the AI asks how many jumper wires you have (male–male, male–female, female–female). The AI remembers the numbers.
+2. If the virtual breadboard already has a circuit, the AI asks if you want to keep it or clear it.
+3. The AI wires the virtual breadboard. The page updates immediately.
+4. The AI calculates the circuit for each case in the requirement. For example: what the GPIO reads when you press the button, if the LED comes on, and if there is a short circuit.
+5. The AI gives you the wiring steps:
+   - Materials: the parts, and the number of each type of jumper wire.
+   - Order: first the parts, then GND and power, then the signal wires.
+   - Positions: the letters and numbers printed on the breadboard, for example `a10`. Pi pins use the physical pin number, for example "physical 11 (GPIO17)".
+
+The steps are in Chinese.
+
+When you wire the real breadboard, put the Pi below the breadboard, with the header near the breadboard. This is the same as the virtual breadboard.
+
+| Jumper wire | Use |
+|---|---|
+| Male–female | Pi header ↔ breadboard |
+| Male–male | Breadboard ↔ breadboard |
+| Female–female | Pi header ↔ Pi header |
+
+If you do not have enough jumper wires, the AI does these steps in this order:
+
+1. Change the layout to use fewer wires. For example, connect GND from the Pi to the power rail with one wire only.
+2. Not enough male–female wires: connect a female–female wire and a male–male wire. Use them as one male–female wire.
+3. Not enough male–male wires: use a 100Ω resistor as a jumper. The wiring steps say 「當跳線用」 (used as a jumper).
+4. Still not enough: the AI tells you the minimum number of wires.
+
+The AI can undo its last change. If you changed the circuit on the web page, the AI asks you first.
+
+---
+
+## 11. SD card: keep your software
 
 The Pi container keeps `/etc`, `/usr`, `/var`, `/home`, `/root`, `/opt` and `/srv` on the SD card.
 
@@ -314,7 +410,7 @@ docker run --rm -v pi-like-os_sd-etc:/sd/etc -v pi-like-os_sd-usr:/sd/usr -v pi-
 docker compose start pi
 ```
 
-## 11. Update to a new version
+## 12. Update to a new version
 
 The GitHub Releases page shows the new version number, for example 0.2.0.
 
@@ -337,7 +433,7 @@ docker compose images
 
 ---
 
-## 12. Differences from a real Raspberry Pi
+## 13. Differences from a real Raspberry Pi
 
 ### No systemd
 
@@ -372,7 +468,7 @@ You can also type `systemctl`. The Pi container changes it to `service` and show
 | `pip install` | Shows `Looking in indexes: http://sim:8000/simple`. A real Raspberry Pi uses piwheels |
 | Time zone | Asia/Taipei |
 
-## 13. Troubleshooting
+## 14. Troubleshooting
 
 | Problem | Solution |
 |---|---|
@@ -385,11 +481,14 @@ You can also type `systemctl`. The Pi container changes it to `service` and show
 | The MCP3008 value is always 0 | Read "Circuit hints". If the chip is not connected correctly, the program reads 0 |
 | Jupyter does not open | Use the address that the terminal shows. The address contains `token=` |
 | The virtual breadboard does not update | Reload the page |
+| The AI says 「連不到虛擬麵包板」 (Cannot connect to the virtual breadboard) | pi-like-os is not running. Start it (section 3) |
+| The AI client shows `No such container: pi-like-os-mcp-1` | The mcp container is not running. Run `docker compose up -d` |
+| Claude Desktop shows `spawn docker ENOENT` | In the config file, write the full path of docker in `command` (Mac: `/usr/local/bin/docker`) |
 | The page shows "Connected" but the Pi container is off | This is correct. "Connected" shows the connection between the page and the sim container. "Running programs" shows the Pi programs that use GPIO |
 
 ---
 
-## 14. For developers
+## 15. For developers
 
 ### How it works
 
@@ -398,8 +497,9 @@ Computer
 ├─ Browser: virtual breadboard
 │     ▲ WebSocket
 ├─ sim container: web page, pin bridge, pip package index
-│     ▲ TCP (pin and SPI data)
-└─ Pi container: Pi program → gpiozero → lgpio (simulated)
+│     ▲ TCP (pin and SPI data)       ▲ WebSocket
+├─ Pi container: Pi program → gpiozero → lgpio (simulated)
+└─ mcp container: wiring MCP server ◀ docker exec (stdio) ◀ AI client
 ```
 
 - gpiozero uses lgpio first.
@@ -410,6 +510,8 @@ Computer
 - `/proc/cpuinfo` and `/proc/device-tree/model` have the contents of a Pi 4B rev 1.5.
 - The output of `pinout` comes from the real gpiozero.
 - The virtual breadboard calculates the circuit in the browser. When the page is closed, input pins and the MCP3008 do not update.
+- The wiring MCP server (`mcp/`) is written in Node.js. It imports `board.js` and `circuit.js` from the web page, so part positions and circuit calculations are the same as on the page.
+  It connects to the WebSocket of the sim container like another browser tab, and reads and writes the circuit. The mcp container opens no ports.
 - All text on the page is in `sim/static/i18n.js`. To add a language, add a set of strings with the same keys. The tests make sure that all languages have the same keys.
 
 ### Develop on your computer
@@ -430,6 +532,7 @@ docker compose up -d --build
 
 ```bash
 node sim/tests/circuit.test.mjs
+node mcp/tests/model.test.mjs
 ```
 
 `docker-compose.override.yml` is not sent to GitHub. A computer without this file downloads the built images.
@@ -441,8 +544,9 @@ All versions are fixed. Do not use `latest`. Do not use ranges such as `>=`.
 | Item | Method | Location |
 |---|---|---|
 | pi-like-os images | Version number, for example `0.1.0` | `docker-compose.yml` |
-| Base images | Date tag and `@sha256` | `pi/Dockerfile`, `sim/Dockerfile` |
+| Base images | Fixed tag and `@sha256` | `pi/Dockerfile`, `sim/Dockerfile`, `mcp/Dockerfile` |
 | Python packages | `==` version, also for indirect dependencies | `sim/requirements.txt`, `pi/Dockerfile` |
+| Node.js packages | Version number; `package-lock.json` fixes the indirect dependencies | `mcp/package.json`, `mcp/package-lock.json` |
 | GitHub Actions | Commit SHA, with the version in a comment | `.github/workflows/images.yml` |
 
 apt packages have no fixed version. The base image is fixed to one Debian 13 release. `apt install` installs from the Debian 13 package sources.
@@ -466,15 +570,15 @@ git push && git push origin v0.2.0
 ```
 
 4. GitHub Actions runs the tests, then builds the amd64 and arm64 images. This takes approximately 10 to 20 minutes.
-5. The images go to `ghcr.io/isaac-lin-0519/pi-like-os/pi:0.2.0` and `ghcr.io/isaac-lin-0519/pi-like-os/sim:0.2.0`.
-6. Make a Release on GitHub with the new version number and the list of changes. Users update with section 11.
+5. The images go to `ghcr.io/isaac-lin-0519/pi-like-os/pi:0.2.0`, `ghcr.io/isaac-lin-0519/pi-like-os/sim:0.2.0` and `ghcr.io/isaac-lin-0519/pi-like-os/mcp:0.2.0`.
+6. Make a Release on GitHub with the new version number and the list of changes. Users update with section 12.
 
 If you push to `main` without a tag, GitHub Actions only tests and builds. It does not push images.
 If the version in `docker-compose.yml` and the tag are different, GitHub Actions fails and does not push.
 
 After the first release, make sure that the images are public:
 GitHub → your avatar → Your packages → `pi-like-os/pi` → Package settings → Change visibility → Public.
-Do the same for `pi-like-os/sim`.
+Do the same for `pi-like-os/sim` and `pi-like-os/mcp`.
 
 ---
 

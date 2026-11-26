@@ -27,6 +27,8 @@ Pi 程式不用改。同一個程式也可以在真的樹莓派上執行。
 | Pi 容器 | 在電腦上執行的「樹莓派」 |
 | sim 容器 | 提供虛擬麵包板網頁的程式 |
 | 虛擬麵包板 | 網頁 http://localhost:8080 |
+| mcp 容器 | 讓 AI 控制虛擬麵包板的程式（MCP server） |
+| AI 用戶端 | Claude Code、Claude Desktop 或 Codex |
 | SD 卡 | Pi 容器存放檔案的地方。你安裝的軟體都在這裡 |
 | Pi 程式 | 為真的樹莓派寫的 Python 程式（例如使用 gpiozero） |
 | 終端機 | Mac 的「終端機」，或 Windows 的「PowerShell」 |
@@ -261,7 +263,99 @@ Pi 容器的 SPI 已經開啟。在 Pi 容器裡執行 `raspi-config`，只會�
 
 ---
 
-## 10. SD 卡：保存你安裝的軟體
+## 10. 用 AI 接線
+
+AI 可以幫你接線。你給 AI 需求，AI 選 GPIO 和零件，在虛擬麵包板上接好。
+然後 AI 給你接線步驟。你照著步驟，接到真的麵包板。
+
+例如，你可以對 AI 說：
+
+> 按一下按鈕，LED 亮。再按一下，LED 暗。
+
+AI 用 mcp 容器控制虛擬麵包板。你不用安裝其他軟體。
+請先照第 3 節啟動 pi-like-os。
+
+### Claude Code
+
+1. 在 pi-like-os 資料夾執行 Claude Code。
+2. Claude Code 問你要不要使用 `breadboard` 這個 MCP server。選允許。
+3. 告訴 Claude 你的需求。
+
+設定寫在 `.mcp.json`。你不用改它。
+
+### Claude Desktop
+
+1. 在 Claude Desktop 按 Settings → Developer → Edit Config。它會打開 `claude_desktop_config.json`。
+2. 加入下面的內容。檔案裡已經有 `mcpServers` 時，只加 `breadboard` 那一段。
+
+   Mac：
+
+   ```json
+   {
+     "mcpServers": {
+       "breadboard": {
+         "command": "/usr/local/bin/docker",
+         "args": ["exec", "-i", "pi-like-os-mcp-1", "node", "/opt/pisim/mcp/server.mjs"]
+       }
+     }
+   }
+   ```
+
+   Windows：把 `"/usr/local/bin/docker"` 改成 `"docker"`。
+
+3. 關閉 Claude Desktop，再打開。
+4. 告訴 Claude 你的需求。
+
+Mac 要寫 docker 的完整路徑。只寫 `docker` 的話，Claude Desktop 找不到這個指令。
+
+### Codex
+
+1. 打開 `~/.codex/config.toml`（Windows：`%USERPROFILE%\.codex\config.toml`）。沒有這個檔案時，建立一個。
+2. 加入下面的內容：
+
+   ```toml
+   [mcp_servers.breadboard]
+   command = "docker"
+   args = ["exec", "-i", "pi-like-os-mcp-1", "node", "/opt/pisim/mcp/server.mjs"]
+   ```
+
+3. 重新啟動 Codex。
+
+Codex 的設定還沒有實際測試過。不能用時，請回報。
+
+ChatGPT 不能用。ChatGPT 只能連到網路上的 MCP server，連不到你電腦上的虛擬麵包板。請改用 Codex。
+
+### AI 會做的事
+
+1. 第一次使用時，AI 問你有幾條杜邦線（公對公、公對母、母對母）。AI 會記住。
+2. 虛擬麵包板上已經有電路時，AI 問你要保留還是清空。
+3. AI 在虛擬麵包板上接線。網頁馬上更新。
+4. AI 計算電路，檢查需求的每一種情況。例如：按下按鈕時 GPIO 讀到什麼、LED 亮不亮、有沒有短路。
+5. AI 給你接線步驟：
+   - 材料：零件，和每一種杜邦線要幾條。
+   - 順序：先插零件，再接 GND 和電源，最後接訊號線。
+   - 位置：用麵包板上印的字母和數字，例如 `a10`。Pi 的腳位用實體腳位，例如「實體 11（GPIO17）」。
+
+照著接的時候，Pi 放在麵包板下方，排針靠近麵包板。這和虛擬麵包板的畫面一樣。
+
+| 杜邦線 | 用在 |
+|---|---|
+| 公對母 | Pi 排針 ↔ 麵包板 |
+| 公對公 | 麵包板 ↔ 麵包板 |
+| 母對母 | Pi 排針 ↔ Pi 排針 |
+
+杜邦線不夠時，AI 依照這個順序處理：
+
+1. 改變排法，少用線。例如 GND 只從 Pi 接一條到電源軌。
+2. 公對母不夠：把母對母和公對公接在一起，當一條公對母。
+3. 公對公不夠：用 100Ω 電阻當跳線。接線步驟會寫「當跳線用」。
+4. 還是不夠：AI 告訴你最少要幾條。
+
+AI 可以還原上一步。你在網頁上改過電路時，AI 會先問你，再還原。
+
+---
+
+## 11. SD 卡：保存你安裝的軟體
 
 Pi 容器把 `/etc`、`/usr`、`/var`、`/home`、`/root`、`/opt`、`/srv` 存在 SD 卡。
 
@@ -312,7 +406,7 @@ docker run --rm -v pi-like-os_sd-etc:/sd/etc -v pi-like-os_sd-usr:/sd/usr -v pi-
 docker compose start pi
 ```
 
-## 11. 更新到新版
+## 12. 更新到新版
 
 新版的版本號寫在 GitHub 的 Releases 頁面，例如 0.2.0。
 
@@ -335,7 +429,7 @@ docker compose images
 
 ---
 
-## 12. 和真的樹莓派不同的地方
+## 13. 和真的樹莓派不同的地方
 
 ### 沒有 systemd
 
@@ -370,7 +464,7 @@ Pi 容器沒有 systemd。請用 `service` 指令：
 | `pip install` | 顯示 `Looking in indexes: http://sim:8000/simple`。真的樹莓派是 piwheels |
 | 時區 | Asia/Taipei |
 
-## 13. 疑難排解
+## 14. 疑難排解
 
 | 問題 | 解決方法 |
 |---|---|
@@ -383,11 +477,14 @@ Pi 容器沒有 systemd。請用 `service` 指令：
 | MCP3008 讀到的都是 0 | 看「電路提示」。晶片沒有接好時，程式讀到 0 |
 | Jupyter 打不開 | 用終端機顯示的網址。網址裡有 `token=` |
 | 虛擬麵包板沒有更新 | 重新整理網頁 |
+| AI 說「連不到虛擬麵包板」 | pi-like-os 沒有啟動。照第 3 節啟動 |
+| AI 用戶端顯示 `No such container: pi-like-os-mcp-1` | mcp 容器沒有執行。執行 `docker compose up -d` |
+| Claude Desktop 顯示 `spawn docker ENOENT` | 設定檔的 `command` 要寫 docker 的完整路徑（Mac：`/usr/local/bin/docker`） |
 | Pi 容器沒有開，網頁卻顯示「已連線」 | 這是正常的。「已連線」是網頁和 sim 容器的連線。「執行中的程式」才顯示正在使用 GPIO 的 Pi 程式 |
 
 ---
 
-## 14. 開發者須知
+## 15. 開發者須知
 
 ### 運作方式
 
@@ -396,8 +493,9 @@ Pi 容器沒有 systemd。請用 `service` 指令：
 ├─ 瀏覽器：虛擬麵包板
 │     ▲ WebSocket
 ├─ sim 容器：網頁、腳位橋接、pip 套件來源
-│     ▲ TCP（腳位、SPI 資料）
-└─ Pi 容器：Pi 程式 → gpiozero → lgpio（模擬版）
+│     ▲ TCP（腳位、SPI 資料）       ▲ WebSocket
+├─ Pi 容器：Pi 程式 → gpiozero → lgpio（模擬版）
+└─ mcp 容器：接線 MCP server ◀ docker exec（stdio）◀ AI 用戶端
 ```
 
 - gpiozero 優先使用 lgpio。
@@ -408,6 +506,8 @@ Pi 容器沒有 systemd。請用 `service` 指令：
 - `/proc/cpuinfo` 和 `/proc/device-tree/model` 是 Pi 4B rev 1.5 的內容。
 - `pinout` 的輸出由真的 gpiozero 預先產生。
 - 虛擬麵包板在瀏覽器裡計算電路。網頁沒有打開時，輸入腳和 MCP3008 不會更新。
+- 接線 MCP server（`mcp/`）用 Node.js 寫。它直接 import 網頁的 `board.js` 和 `circuit.js`，所以零件位置和電路計算都和網頁一樣。
+  它像另一個網頁分頁一樣連到 sim 容器的 WebSocket，讀寫電路。mcp 容器不開 port。
 - 網頁上的所有文字都在 `sim/static/i18n.js`。要加一種語言，就加一組相同 key 的字串。測試會檢查每種語言的 key 都相同。
 
 ### 在電腦上開發
@@ -428,6 +528,7 @@ docker compose up -d --build
 
 ```bash
 node sim/tests/circuit.test.mjs
+node mcp/tests/model.test.mjs
 ```
 
 `docker-compose.override.yml` 不會上傳到 GitHub。沒有這個檔案的電腦會下載建好的 image。
@@ -439,8 +540,9 @@ node sim/tests/circuit.test.mjs
 | 東西 | 固定的方法 | 位置 |
 |---|---|---|
 | pi-like-os 的 image | 版本號，例如 `0.1.0` | `docker-compose.yml` |
-| 基底 image | 日期標籤和 `@sha256` | `pi/Dockerfile`、`sim/Dockerfile` |
+| 基底 image | 固定的標籤和 `@sha256` | `pi/Dockerfile`、`sim/Dockerfile`、`mcp/Dockerfile` |
 | Python 套件 | `==` 版本號，包含間接依賴 | `sim/requirements.txt`、`pi/Dockerfile` |
+| Node.js 套件 | 版本號；間接依賴由 `package-lock.json` 固定 | `mcp/package.json`、`mcp/package-lock.json` |
 | GitHub Actions | commit SHA，註解寫版本號 | `.github/workflows/images.yml` |
 
 apt 套件沒有固定版本。基底 image 固定在一個 Debian 13 版本，`apt install` 從 Debian 13 的套件來源安裝。
@@ -464,15 +566,15 @@ git push && git push origin v0.2.0
 ```
 
 4. GitHub Actions 執行測試，然後建立 amd64 和 arm64 的 image。約需 10～20 分鐘。
-5. image 推到 `ghcr.io/isaac-lin-0519/pi-like-os/pi:0.2.0` 和 `ghcr.io/isaac-lin-0519/pi-like-os/sim:0.2.0`。
-6. 在 GitHub 建立 Release，寫上新的版本號和修改內容。使用者照第 11 節更新。
+5. image 推到 `ghcr.io/isaac-lin-0519/pi-like-os/pi:0.2.0`、`ghcr.io/isaac-lin-0519/pi-like-os/sim:0.2.0` 和 `ghcr.io/isaac-lin-0519/pi-like-os/mcp:0.2.0`。
+6. 在 GitHub 建立 Release，寫上新的版本號和修改內容。使用者照第 12 節更新。
 
 推到 `main` 但沒有加標籤時，GitHub Actions 只執行測試和建立，不推送 image。
 `docker-compose.yml` 的版本號和標籤不同時，GitHub Actions 會失敗，不會推送。
 
 第一次發布後，確認 image 是公開的：
 GitHub → 你的頭像 → Your packages → `pi-like-os/pi` → Package settings → Change visibility → Public。
-`pi-like-os/sim` 也做一樣的設定。
+`pi-like-os/sim` 和 `pi-like-os/mcp` 也做一樣的設定。
 
 ---
 

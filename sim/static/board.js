@@ -133,7 +133,8 @@ export const WIRE_COLORS = {
   blue: "#2563eb", orange: "#f97316", white: "#e9e9e9", purple: "#8b5cf6",
 };
 
-function rotate(dx, dy, rot) {
+// 以孔距為單位的位移，依元件的方向（rot：0～3，每次順時針 90°）轉向
+export function rotate(dx, dy, rot) {
   for (let i = 0; i < ((rot % 4) + 4) % 4; i++) [dx, dy] = [-dy, dx];
   return [dx, dy];
 }

@@ -16,19 +16,29 @@ cd "$(dirname "$0")/.."
 # 如果出現「Multi-platform build is not supported for the docker driver」，
 # 請到 Docker Desktop → Settings → General 勾選「Use containerd for pulling and storing images」
 
+# 每個服務的 build context：mcp 要用 sim/static 的檔案，所以從根目錄建立
+build_args() {
+    case "$1" in
+        mcp) echo "-f mcp/Dockerfile ." ;;
+        *)   echo "./$1" ;;
+    esac
+}
+
 if [ "${1:-}" = "--push" ]; then
     prefix=${2:?請提供 image 前綴，例如 ghcr.io/你的帳號/pi-like-os}
     version=${3:?請提供版本號，例如 0.2.0}
-    for svc in pi sim; do
+    for svc in pi sim mcp; do
+        # shellcheck disable=SC2046
         docker buildx build \
             --platform linux/amd64,linux/arm64 \
-            -t "$prefix/$svc:$version" --push "./$svc"
+            -t "$prefix/$svc:$version" --push $(build_args "$svc")
     done
 else
-    for svc in pi sim; do
+    for svc in pi sim mcp; do
+        # shellcheck disable=SC2046
         docker buildx build \
             --platform linux/amd64 \
-            -t "pi-like-os/$svc:amd64" --load "./$svc"
+            -t "pi-like-os/$svc:amd64" --load $(build_args "$svc")
     done
-    echo "完成：pi-like-os/pi:amd64、pi-like-os/sim:amd64"
+    echo "完成：pi-like-os/pi:amd64、pi-like-os/sim:amd64、pi-like-os/mcp:amd64"
 fi

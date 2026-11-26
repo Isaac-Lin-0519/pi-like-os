@@ -60,6 +60,20 @@ services:
     volumes:
       - sim-data:/data            # 麵包板上的電路
 
+  # ----------------------------------------------------------------
+  # 接線 MCP server：讓 AI（Claude Code、Claude Desktop、Codex）在虛擬麵包板上接線
+  # 不開 port。AI 用戶端用這個指令啟動（見 README「用 AI 接線」）：
+  #   docker exec -i pi-like-os-mcp-1 node /opt/pisim/mcp/server.mjs
+  # ----------------------------------------------------------------
+  mcp:
+    image: ghcr.io/isaac-lin-0519/pi-like-os/mcp:0.2.0
+    restart: unless-stopped
+    init: true                    # 關機時不用等 10 秒
+    volumes:
+      - mcp-data:/data            # 杜邦線庫存
+    depends_on:
+      - sim
+
 volumes:
   sd-etc:
   sd-usr:
@@ -69,3 +83,4 @@ volumes:
   sd-opt:
   sd-srv:
   sim-data:
+  mcp-data:

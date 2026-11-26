@@ -22,6 +22,10 @@ pi-like-os 本身使用 [MIT 授權](LICENSE)。
 | [tini](https://github.com/krallin/tini) | MIT | Pi 容器的 init 程式 |
 | Python 3.13（`python:3.13-slim`） | PSF License | sim 容器 |
 | [aiohttp](https://github.com/aio-libs/aiohttp) | Apache-2.0 | sim 容器的網頁伺服器 |
+| Node.js 24（`node:24-trixie-slim`） | MIT（內附元件各有授權） | mcp 容器 |
+| [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk)（`@modelcontextprotocol/sdk`） | MIT | mcp 容器的 MCP server |
+| [zod](https://github.com/colinhacks/zod) | MIT | mcp 容器：檢查工具的參數 |
+| MCP SDK 的間接依賴（共 95 個套件，版本見 `mcp/package-lock.json`） | 多數是 MIT；另有 ISC、BSD-2-Clause、BSD-3-Clause | mcp 容器 |
 
 ## 商標
 

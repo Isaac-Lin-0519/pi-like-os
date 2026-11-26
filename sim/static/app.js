@@ -621,10 +621,11 @@ function changed(opts) {
 // version 2：標準尺寸麵包板、Pi 在下面（version 1 是半尺寸麵包板、Pi 在左邊）
 const CIRCUIT_VERSION = 2;
 
+// role：AI（接線 MCP）標記的用途，例如 "jumper" 是當跳線用的電阻；網頁不用，但要原樣保留
 function serialize() {
   return {
     version: CIRCUIT_VERSION,
-    parts: circuit.parts.map(({ id, type, x, y, rot, color, ohms, pos, common }) => ({ id, type, x, y, rot, color, ohms, pos, common })),
+    parts: circuit.parts.map(({ id, type, x, y, rot, color, ohms, pos, common, role }) => ({ id, type, x, y, rot, color, ohms, pos, common, role })),
     wires: circuit.wires.map(({ id, a, b, color }) => ({ id, a, b, color })),
   };
 }

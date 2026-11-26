@@ -1,0 +1,8 @@
+# build context 是 repo 根目錄：只送 mcp image 需要的檔案
+*
+!mcp/package.json
+!mcp/package-lock.json
+!mcp/*.mjs
+!sim/static/board.js
+!sim/static/circuit.js
+!sim/static/i18n.js

@@ -29,8 +29,9 @@ fi
 
 echo "執行電路求解器測試…"
 node sim/tests/circuit.test.mjs >/dev/null
+node mcp/tests/model.test.mjs >/dev/null
 
-sed -E -i.bak "s#(ghcr\.io/[^ ]+/pi-like-os/(pi|sim)):[^ ]+#\1:$version#" docker-compose.yml
+sed -E -i.bak "s#(ghcr\.io/[^ ]+/pi-like-os/(pi|sim|mcp)):[^ ]+#\1:$version#" docker-compose.yml
 rm -f docker-compose.yml.bak
 grep -n "image:" docker-compose.yml
 

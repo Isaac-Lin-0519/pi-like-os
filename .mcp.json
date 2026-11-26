@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "breadboard": {
+      "command": "docker",
+      "args": ["exec", "-i", "pi-like-os-mcp-1", "node", "/opt/pisim/mcp/server.mjs"]
+    }
+  }
+}

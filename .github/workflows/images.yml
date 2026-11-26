@@ -1,5 +1,5 @@
 # ==================================================================
-# 建立 pi、sim 兩個 image（amd64 + arm64），推到 GitHub Container Registry
+# 建立 pi、sim、mcp 三個 image（amd64 + arm64），推到 GitHub Container Registry
 #
 #   推 v1.2.3 標籤 → 建立並推送 1.2.3 版（不使用 latest）
 #   推到 main、Pull request → 只測試和建立，不推送
@@ -36,12 +36,14 @@ jobs:
           node-version: 24.4.1
       - name: 電路求解器測試
         run: node sim/tests/circuit.test.mjs
+      - name: 接線 MCP 測試
+        run: node mcp/tests/model.test.mjs
 
       - name: 檢查版本號（docker-compose.yml 和標籤要相同）
         if: env.IS_RELEASE == 'true'
         run: |
           version="${GITHUB_REF_NAME#v}"
-          for svc in pi sim; do
+          for svc in pi sim mcp; do
             if ! grep -q "pi-like-os/${svc}:${version}\$" docker-compose.yml; then
               echo "::error file=docker-compose.yml::${svc} 的 image 版本不是 ${version}。請先執行 scripts/release.sh ${version}"
               exit 1
@@ -54,8 +56,18 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
+      # mcp 要用 sim/static 的檔案，所以從根目錄建立（只送 mcp/Dockerfile.dockerignore 允許的檔案）
       matrix:
-        service: [pi, sim]
+        include:
+          - service: pi
+            context: ./pi
+            file: ./pi/Dockerfile
+          - service: sim
+            context: ./sim
+            file: ./sim/Dockerfile
+          - service: mcp
+            context: .
+            file: ./mcp/Dockerfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -85,7 +97,8 @@ jobs:
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ./${{ matrix.service }}
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: ${{ env.IS_RELEASE == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}

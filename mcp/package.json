@@ -1,0 +1,18 @@
+{
+  "name": "pi-like-os-mcp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "讓 AI 在虛擬麵包板上接線的 MCP server（pi-like-os）",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node tests/model.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  }
+}
