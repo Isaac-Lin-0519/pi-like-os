@@ -27,8 +27,9 @@ if [ -n "$(git status --porcelain)" ]; then
     exit 1
 fi
 
-echo "執行電路求解器測試…"
+echo "執行測試…"
 node sim/tests/circuit.test.mjs >/dev/null
+node sim/tests/lesson.test.mjs >/dev/null
 node mcp/tests/model.test.mjs >/dev/null
 
 sed -E -i.bak "s#(ghcr\.io/[^ ]+/pi-like-os/(pi|sim|mcp)):[^ ]+#\1:$version#" docker-compose.yml
