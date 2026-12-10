@@ -36,6 +36,8 @@ jobs:
           node-version: 24.4.1
       - name: 電路求解器測試
         run: node sim/tests/circuit.test.mjs
+      - name: 教學模式測試
+        run: node sim/tests/lesson.test.mjs
       - name: 接線 MCP 測試
         run: node mcp/tests/model.test.mjs
 

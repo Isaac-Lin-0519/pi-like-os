@@ -182,6 +182,9 @@ python led.py
 | 改電阻值、LED 顏色 | 選零件，在「選取的元件」裡改 |
 | 按按鈕 | 在按鈕上按住滑鼠 = 按下。放開滑鼠 = 放開 |
 | 轉可變電阻 | 在旋鈕上上下拖。或用滑鼠滾輪。或在「選取的元件」裡拉滑桿 |
+| 模擬有人經過（HC-SR501） | 在感測器上點一下。或選感測器，按「模擬有人經過」。OUT 變成高電位 5 秒 |
+| 改距離、光線、溫度、濕度 | 選 HC-SR04、光敏電阻或 DHT11，在「選取的元件」裡拉滑桿 |
+| 聽蜂鳴器的聲音 | 選蜂鳴器，勾「用電腦喇叭播放聲音」 |
 | 載入範例 | 在「範例電路」選一個 |
 | 存檔 | 不用做。電路自動存檔 |
 | 存成檔案 | 按「匯出」。按「匯入」可以載入檔案 |
@@ -196,9 +199,16 @@ python led.py
 | LED | 紅、綠、黃、藍。白色在「選取的元件」裡選 |
 | RGB LED | 4 支腳：紅 R、共同腳（最長）、綠 G、藍 B。預設是共陰極 |
 | 電阻 | 100Ω、220Ω、330Ω、1kΩ、10kΩ、47kΩ、100kΩ、1MΩ。色環和材料包的電阻一樣 |
+| 精密電阻 | 藍色、五環（誤差 1%）。工具箱有 220Ω、1kΩ 和 2kΩ，在「選取的元件」可以改阻值 |
+| 光敏電阻 | 2 支腳，不分方向。光線越亮，電阻越小（全暗約 1MΩ） |
 | 按鈕 | 4 支腳。按鈕要跨在麵包板中間的溝上 |
 | 可變電阻 | 旋轉式，10kΩ（B10K）。3 支腳：兩側的腳和中間的腳（滑動端） |
 | MCP3008 | 8 通道類比轉數位晶片。晶片要跨在麵包板中間的溝上 |
+| 七段顯示器 | 5161AS，共陰極。10 支腳，要跨在麵包板中間的溝上。上排左到右 g、f、COM、a、b；下排左到右 e、d、COM、c、dp |
+| HC-SR04 超音波感測器 | 腳位左到右：Gnd、Echo、Trig、Vcc。Vcc 接 5V。Echo 輸出 5V，要用 1kΩ 和 2kΩ 分壓再接 GPIO |
+| HC-SR501 人體感測器 | 腳位左到右：VCC、OUT、GND。VCC 接 5V。OUT 輸出 3.3V，可以直接接 GPIO |
+| 蜂鳴器模組 | 低電位觸發（S8550）。腳位左到右：VCC、I/O、GND。可以選無源（要用 PWM）或有源 |
+| DHT11 溫溼度感測器 | Grove 接頭，4 條線：SIG（黃）、NC（白）、VCC（紅）、GND（黑）。VCC 接 3.3V |
 
 ### 電路提示
 
@@ -216,6 +226,22 @@ python led.py
 | 輸入腳沒有接到確定的電壓（浮接） | 讀值會亂跳。請用上拉或下拉 |
 | MCP3008 接錯 | 指出哪一支腳接錯，要接到哪裡 |
 | 可變電阻的中間腳接到電源 | 轉到底時會短路 |
+| 七段顯示器 | 顯示的字。也指出少了電阻、接反、COM 沒接 GND |
+| HC-SR04 的 Echo 直接接 GPIO | Echo 輸出 5V，會燒壞樹莓派。要用 1kΩ 和 2kΩ 分壓 |
+| 蜂鳴器或 DHT11 的 VCC 接 5V | 蜂鳴器關不掉；DHT11 的 SIG 變成 5V |
+| 模組沒有電、訊號腳沒接 GPIO | 指出要接到哪裡 |
+
+### 模組的程式
+
+課堂的程式不用改，直接執行：
+
+| 模組 | 程式 |
+|---|---|
+| DHT11 | `adafruit_dht.DHT11(board.D4)`。請先執行 `pip install adafruit-circuitpython-dht`，會一起安裝模擬版的 Adafruit-Blinka |
+| HC-SR04 | 課堂的 `read_distance()`（`OutputDevice` 和 `InputDevice` 的 `when_changed`），或 gpiozero 的 `DistanceSensor` |
+| HC-SR501 | gpiozero 的 `MotionSensor` |
+| 蜂鳴器模組 | `PWMOutputDevice(18, active_high=False, initial_value=0, frequency=2000)`。網頁顯示頻率 |
+| 七段顯示器 | gpiozero 的 `LEDCharDisplay` |
 
 ---
 
@@ -353,6 +379,34 @@ ChatGPT 不能用。ChatGPT 只能連到網路上的 MCP server，連不到你�
 
 AI 可以還原上一步。你在網頁上改過電路時，AI 會先問你，再還原。
 
+### 教學模式：AI 一步一步帶你接
+
+想自己動手接，可以這樣跟 AI 說：
+
+> 用教學模式帶我接：按一下按鈕，LED 亮。
+
+1. AI 先接好整個電路並檢查（這是答案）。然後開始教學。麵包板會清空。
+2. 網頁上方顯示「教學模式」：現在是第幾步、要做什麼、為什麼這樣接。麵包板上只有這一步會閃爍，橘色圈是要插的孔。
+3. 照著接。兩種接法都可以：
+
+   | 接在 | 做法 |
+   |---|---|
+   | 虛擬麵包板 | 照閃爍的位置放元件或拉線。接對了，網頁自動到下一步 |
+   | 真的麵包板 | 接好後，按「我在真的麵包板接好了」。網頁把這一步放上虛擬麵包板，然後到下一步。也可以直接跟 AI 說「接好了」 |
+
+4. 接錯時，紅圈標出放錯的東西。你可以選：
+
+   | 按鈕 | 顯示 |
+   |---|---|
+   | 提示 | 哪裡不對，但不說孔的位置。例如「LED 的方向反了」、「整個要往左移 1 行」 |
+   | 看答案 | 正確的孔，和你現在插的孔 |
+
+   也可以問 AI。AI 也是先給提示，你要答案時才說答案。
+5. 全部接好後，「電路提示」會檢查整個電路。執行程式試試看，再按「結束教學」。麵包板上接好的東西會留著。
+
+比對的規則：電氣上相通的孔都算對。例如同一行 a～e 的 5 個孔、同一條電源軌、Pi 上任何一支 GND。
+教學進行中，「電路提示」只顯示危險的問題（電路還沒接完，其他提示沒有意義）。
+
 ---
 
 ## 11. SD 卡：保存你安裝的軟體
@@ -457,6 +511,7 @@ Pi 容器沒有 systemd。請用 `service` 指令：
 | `/dev/gpiochip*`、`/dev/spidev*` | 不存在。GPIO 和 SPI 的資料送到虛擬麵包板 |
 | SPI | 只有 SPI0（CE0、CE1）上的 MCP3008 |
 | I2C、序列埠 | 還沒有 |
+| Adafruit-Blinka | 模擬版。只有 `board`、`digitalio`、`pulseio`（DHT11 用）。`busio`（I2C、SPI）還沒有 |
 | `raspi-config` | 只顯示說明。`raspi-config nonint get_spi` 回傳 0（SPI 已開啟） |
 | `pinctrl`、`vcgencmd`、相機 | 還沒有。`pinout` 可以用 |
 | 電路 | 只計算直流電。PWM 用平均亮度表示。零件不會燒壞，只會顯示提示 |
@@ -500,12 +555,17 @@ Pi 容器沒有 systemd。請用 `service` 指令：
 
 - gpiozero 優先使用 lgpio。
 - Pi 容器的 `/etc/pip.conf` 把 pip 的來源設成 sim 容器。
-  `pip install lgpio` 和 `pip install spidev` 安裝模擬版。其他套件從 PyPI 下載。
+  `pip install lgpio`、`pip install spidev` 和 `pip install adafruit-blinka` 安裝模擬版。其他套件從 PyPI 下載。
 - 模擬版 lgpio 的函式、常數和錯誤訊息都和真的 lgpio 相同。它把腳位的變化送到虛擬麵包板。
 - gpiozero 的 `MCP3008` 用 lgpio 的 `spi_open` 和 `spi_xfer`。sim 容器依照 MCP3008 資料手冊的時序，回覆每一個位元。
+- HC-SR04：程式把 Trig 從高電位拉回低電位時，sim 容器請 Echo 腳所在的程式產生一個脈衝。脈衝的長度＝網頁上的距離 × 2 ÷ 34300。
+  lgpio 用排定的時間戳記呼叫回呼函式，所以量到的距離不受 Docker 的延遲影響。
+- DHT11：模擬版 Adafruit-Blinka 的 `pulseio.PulseIn` 向 sim 容器問網頁上的溫度、濕度，再照 DHT11 資料手冊產生 40 個位元的脈衝。
+  `adafruit_dht` 照常解碼。
 - `/proc/cpuinfo` 和 `/proc/device-tree/model` 是 Pi 4B rev 1.5 的內容。
 - `pinout` 的輸出由真的 gpiozero 預先產生。
 - 虛擬麵包板在瀏覽器裡計算電路。網頁沒有打開時，輸入腳和 MCP3008 不會更新。
+- 教學模式：課程（答案電路和步驟）存在 sim 容器的 `/data/lesson.json`。進度不存檔：網頁和 MCP 每次都用 `sim/static/lesson.js` 比對學生的電路和答案，所以結果一樣。
 - 接線 MCP server（`mcp/`）用 Node.js 寫。它直接 import 網頁的 `board.js` 和 `circuit.js`，所以零件位置和電路計算都和網頁一樣。
   它像另一個網頁分頁一樣連到 sim 容器的 WebSocket，讀寫電路。mcp 容器不開 port。
 - 網頁上的所有文字都在 `sim/static/i18n.js`。要加一種語言，就加一組相同 key 的字串。測試會檢查每種語言的 key 都相同。
@@ -528,6 +588,7 @@ docker compose up -d --build
 
 ```bash
 node sim/tests/circuit.test.mjs
+node sim/tests/lesson.test.mjs
 node mcp/tests/model.test.mjs
 ```
 

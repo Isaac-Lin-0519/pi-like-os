@@ -184,6 +184,9 @@ The `shared` folder on your computer is `/home/pi/shared` in the Pi container.
 | Change a resistor value or an LED color | Select the part. Change it in "Selected part" |
 | Push a button | Hold the mouse button down on the button = pushed. Release the mouse button = released |
 | Turn the potentiometer | Drag up or down on the knob. Or use the mouse wheel. Or move the slider in "Selected part" |
+| Simulate a person (HC-SR501) | Click the sensor. Or select the sensor and click "Simulate a person". OUT goes high for 5 seconds |
+| Change the distance, light, temperature or humidity | Select the HC-SR04, the photoresistor or the DHT11. Move the slider in "Selected part" |
+| Hear the buzzer | Select the buzzer. Select "Play the sound on the computer speaker" |
 | Load an example | Select one in "Example circuits" |
 | Save | Not necessary. The page saves the circuit automatically |
 | Save to a file | Click "Export". Click "Import" to load a file |
@@ -198,9 +201,16 @@ The breadboard has the standard size (63 columns). The Raspberry Pi is below the
 | LED | Red, green, yellow, blue. Select white in "Selected part" |
 | RGB LED | 4 legs: red R, common (longest), green G, blue B. The default is common cathode |
 | Resistor | 100Ω, 220Ω, 330Ω, 1kΩ, 10kΩ, 47kΩ, 100kΩ, 1MΩ. The color bands are the same as on real resistors |
+| Precision resistor | Blue, 5 bands (1% tolerance). The toolbox has 220Ω, 1kΩ and 2kΩ. Change the value in "Selected part" |
+| Photoresistor | 2 legs, no direction. More light gives less resistance (about 1MΩ in the dark) |
 | Button | 4 legs. The button must go across the center gap of the breadboard |
 | Potentiometer | Rotary, 10kΩ (B10K). 3 legs: two outer legs and the center leg (wiper) |
 | MCP3008 | 8-channel analog-to-digital converter. The chip must go across the center gap of the breadboard |
+| 7-segment display | 5161AS, common cathode. 10 legs. It must go across the center gap. Top row, left to right: g, f, COM, a, b. Bottom row, left to right: e, d, COM, c, dp |
+| HC-SR04 ultrasonic sensor | Pins, left to right: Gnd, Echo, Trig, Vcc. Connect Vcc to 5V. Echo outputs 5V: use a 1kΩ and 2kΩ voltage divider before the GPIO pin |
+| HC-SR501 motion sensor | Pins, left to right: VCC, OUT, GND. Connect VCC to 5V. OUT outputs 3.3V and can connect directly to a GPIO pin |
+| Buzzer module | Low-level trigger (S8550). Pins, left to right: VCC, I/O, GND. Select passive (needs PWM) or active |
+| DHT11 temperature and humidity sensor | Grove connector, 4 wires: SIG (yellow), NC (white), VCC (red), GND (black). Connect VCC to 3.3V |
 
 ### Circuit hints
 
@@ -218,6 +228,22 @@ The virtual breadboard calculates the full circuit with nodal analysis. It shows
 | An input pin has no fixed voltage (floating) | The value changes randomly. Use a pull-up or a pull-down |
 | The MCP3008 is connected incorrectly | The hint shows the incorrect pin and the correct connection |
 | The potentiometer wiper connects to the power supply | At the end of the travel, this is a short circuit |
+| 7-segment display | The character on the display. Also a missing resistor, a reversed display, or COM not connected to GND |
+| The HC-SR04 Echo connects directly to a GPIO pin | Echo outputs 5V. This damages the Raspberry Pi. Use a 1kΩ and 2kΩ voltage divider |
+| The VCC of the buzzer or the DHT11 connects to 5V | The buzzer does not stop. The DHT11 SIG becomes 5V |
+| A module has no power, or its signal pin has no GPIO | The hint shows the correct connection |
+
+### Programs for the modules
+
+The class programs run without changes:
+
+| Module | Program |
+|---|---|
+| DHT11 | `adafruit_dht.DHT11(board.D4)`. First run `pip install adafruit-circuitpython-dht`. This also installs the simulated Adafruit-Blinka |
+| HC-SR04 | The class `read_distance()` (`when_changed` of `OutputDevice` and `InputDevice`), or the gpiozero `DistanceSensor` |
+| HC-SR501 | The gpiozero `MotionSensor` |
+| Buzzer module | `PWMOutputDevice(18, active_high=False, initial_value=0, frequency=2000)`. The page shows the frequency |
+| 7-segment display | The gpiozero `LEDCharDisplay` |
 
 ---
 
@@ -357,6 +383,34 @@ If you do not have enough jumper wires, the AI does these steps in this order:
 
 The AI can undo its last change. If you changed the circuit on the web page, the AI asks you first.
 
+### Lesson mode: the AI guides you step by step
+
+To do the wiring yourself, tell the AI for example:
+
+> Use lesson mode to guide me: push the button and the LED turns on.
+
+1. The AI connects and checks the full circuit first (this is the answer). Then it starts the lesson. The breadboard is cleared.
+2. "Lesson" shows at the top of the page: the step number, what to do, and why. Only this step blinks on the breadboard. Orange circles show the holes.
+3. Do the step. Both ways are possible:
+
+   | Where | How |
+   |---|---|
+   | Virtual breadboard | Place the part or draw the wire at the blinking outline. When it is correct, the next step starts |
+   | Real breadboard | When you finish, click "I did it on the real breadboard". The page puts this step on the virtual breadboard and starts the next step. You can also tell the AI "done" |
+
+4. When something is wrong, red circles mark it. You can select:
+
+   | Button | Shows |
+   |---|---|
+   | Hint | What is wrong, but not the holes. For example "The LED is reversed" or "the whole part must move 1 column to the left" |
+   | Show answer | The correct holes, and the holes you used |
+
+   You can also ask the AI. The AI also gives a hint first, and gives the answer only when you ask for it.
+5. When all steps are done, "Circuit hints" checks the full circuit. Run your program to try it, then click "End lesson". The parts and wires on the breadboard stay.
+
+Matching rule: all holes that are electrically connected are correct. For example, the 5 holes a–e in a column, any hole on the same power rail, or any GND pin of the Pi.
+During a lesson, "Circuit hints" shows only dangerous problems (the circuit is not complete, so the other hints do not help).
+
 ---
 
 ## 11. SD card: keep your software
@@ -461,6 +515,7 @@ You can also type `systemctl`. The Pi container changes it to `service` and show
 | `/dev/gpiochip*`, `/dev/spidev*` | Not available. GPIO and SPI data goes to the virtual breadboard |
 | SPI | Only an MCP3008 on SPI0 (CE0, CE1) |
 | I2C, serial port | Not available yet |
+| Adafruit-Blinka | Simulated. Only `board`, `digitalio` and `pulseio` (for the DHT11). `busio` (I2C, SPI) is not available yet |
 | `raspi-config` | Shows a note only. `raspi-config nonint get_spi` returns 0 (SPI is on) |
 | `pinctrl`, `vcgencmd`, camera | Not available yet. `pinout` is available |
 | Circuit | Direct current only. PWM shows as average brightness. Parts are not damaged; the page shows a hint |
@@ -504,12 +559,17 @@ Computer
 
 - gpiozero uses lgpio first.
 - In the Pi container, `/etc/pip.conf` sets the sim container as the pip index.
-  `pip install lgpio` and `pip install spidev` install the simulated versions. Other packages come from PyPI.
+  `pip install lgpio`, `pip install spidev` and `pip install adafruit-blinka` install the simulated versions. Other packages come from PyPI.
 - The simulated lgpio has the same functions, constants and error messages as the real lgpio. It sends pin changes to the virtual breadboard.
 - The gpiozero `MCP3008` class uses `spi_open` and `spi_xfer` from lgpio. The sim container replies bit by bit, with the timing in the MCP3008 datasheet.
+- HC-SR04: when a program sets Trig from high to low, the sim container tells the program that owns the Echo pin to make a pulse. The pulse length = the distance on the page × 2 ÷ 34300.
+  lgpio calls the callbacks with the scheduled timestamps, so Docker delays do not change the measured distance.
+- DHT11: `pulseio.PulseIn` in the simulated Adafruit-Blinka asks the sim container for the temperature and humidity on the page. Then it makes the 40-bit pulses from the DHT11 datasheet.
+  `adafruit_dht` decodes them as usual.
 - `/proc/cpuinfo` and `/proc/device-tree/model` have the contents of a Pi 4B rev 1.5.
 - The output of `pinout` comes from the real gpiozero.
 - The virtual breadboard calculates the circuit in the browser. When the page is closed, input pins and the MCP3008 do not update.
+- Lesson mode: the lesson (the answer circuit and the steps) is in `/data/lesson.json` in the sim container. Progress is not saved: the page and the MCP server compare the student's circuit with the answer each time, with `sim/static/lesson.js`, so the result is the same.
 - The wiring MCP server (`mcp/`) is written in Node.js. It imports `board.js` and `circuit.js` from the web page, so part positions and circuit calculations are the same as on the page.
   It connects to the WebSocket of the sim container like another browser tab, and reads and writes the circuit. The mcp container opens no ports.
 - All text on the page is in `sim/static/i18n.js`. To add a language, add a set of strings with the same keys. The tests make sure that all languages have the same keys.
@@ -532,6 +592,7 @@ docker compose up -d --build
 
 ```bash
 node sim/tests/circuit.test.mjs
+node sim/tests/lesson.test.mjs
 node mcp/tests/model.test.mjs
 ```
 

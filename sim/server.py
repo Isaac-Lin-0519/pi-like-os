@@ -6,10 +6,18 @@ pi-like-os 虛擬麵包板伺服器（sim）
   2. 網頁（HTTP 8000）：提供虛擬麵包板網頁，並用 WebSocket（/ws）即時推送腳位狀態；
      網頁上的輸入元件（按鈕等）也經由 WebSocket 把電位送回容器
   3. pip 套件來源（HTTP 8000 的 /simple/）：
-     lgpio、spidev 由這裡提供模擬版，其他套件一律轉給 PyPI
+     lgpio、spidev、Adafruit-Blinka 由這裡提供模擬版，其他套件一律轉給 PyPI
 
 SPI：程式（gpiozero 的 MCP3008 或 spidev）送出的資料，由這裡模擬 MCP3008 晶片逐位元回覆；
      各通道的電壓由網頁解電路後送過來（{"type": "adc", "devices": {"0": {...}}}）。
+
+感測器：網頁解電路後把接好的 HC-SR04、DHT11 送過來（{"type": "sensors", "sonar": [...], "dht": [...]}）。
+  HC-SR04：程式讓 Trig 從高電位變回低電位時，通知持有 Echo 腳的程式產生一個高電位脈衝
+           （事件 {"ev": "pulse", "gpio": 25, "delay_us": 450, "width_us": 2915}）
+  DHT11：模擬版 Blinka 的 pulseio 用 {"op": "dht", "gpio": 4} 查詢溫溼度，再自己產生資料的時序
+
+教學模式：AI（接線 MCP）送來答案電路和步驟（{"type": "lesson", "lesson": {...}}，結束時 lesson 是 null）。
+  這裡只負責存檔和轉給其他分頁；哪一步接好了由網頁和 MCP 比對電路自己算（sim/static/lesson.js）。
 
 lgpio ↔ 伺服器的訊息格式（每行一個 JSON）：
   請求：{"id": 1, "op": "claim", "chip": 0, "gpio": 18, "mode": "output", "flags": 0, "level": 0}
@@ -39,9 +47,10 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 # 麵包板上的電路存在這裡（docker-compose 用 volume 保存，重開也不會消失）
 DATA_DIR = Path(os.environ.get("PISIM_DATA_DIR", "/data"))
 CIRCUIT_FILE = DATA_DIR / "circuit.json"
+LESSON_FILE = DATA_DIR / "lesson.json"
 
 # 由本機提供的套件（其他套件轉給 PyPI）
-LOCAL_PACKAGES = {"lgpio", "spidev"}
+LOCAL_PACKAGES = {"lgpio", "spidev", "adafruit-blinka"}
 
 # lgpio 錯誤碼
 GPIO_BUSY = -79
@@ -60,6 +69,9 @@ SPI0_CE = {0: 8, 1: 7}
 SPI_OPEN_FAILED = -28
 BAD_SPI_CHANNEL = -31
 
+# HC-SR04：Trig 結束後，模組先送出 8 個 40kHz 的超音波，Echo 大約這麼久之後才變成高電位
+SONAR_DELAY_US = 450
+
 log = logging.getLogger("pisim")
 
 
@@ -74,10 +86,12 @@ class Board:
         self.programs = {}      # 連線編號 -> {"id", "pid", "argv", "writer"}
         self.browsers = set()
         self.circuit = load_circuit()
+        self.lesson = load_lesson()   # 教學模式（沒有在教學時是 None）
         self.spi = {}           # 連線編號 -> {(bus, ce): 開啟次數}
         self.adc = {}           # CE 編號 -> 網頁算出的 MCP3008 狀態 {"vref", "ch": [電壓或 None]}
         self.adc_noise = {}     # 浮接通道目前亂跳到的值
         self.adc_report = {}    # 上次通知網頁「程式讀了哪個通道」的時間
+        self.sensors = {"sonar": [], "dht": []}   # 網頁算出的感測器接線與量測值
         self._ids = itertools.count(1)
 
     # ---- 查詢 ----
@@ -110,7 +124,7 @@ class Board:
     def snapshot(self):
         return {"type": "snapshot", "time": time.time(),
                 "pins": [self.pin_view(g) for g in range(28)],
-                "programs": self.program_views(), "circuit": self.circuit}
+                "programs": self.program_views(), "circuit": self.circuit, "lesson": self.lesson}
 
     def input_level(self, gpio, flags):
         """
@@ -182,6 +196,8 @@ class Board:
 
         if not isinstance(gpio, int) or not 0 <= gpio < NUM_LINES:
             return {"err": BAD_GPIO_NUMBER}
+        if op == "dht":
+            return {"ok": True, "dht": self.dht_reading(gpio)}
         p = self.pins.get(gpio)
 
         if op == "claim":
@@ -208,9 +224,12 @@ class Board:
             if p["mode"] != "output":
                 return {"err": GPIO_NOT_AN_OUTPUT}
             level = 1 if msg.get("level") else 0
+            falling = p["level"] == 1 and p["pwm"] is None and level == 0
             if p["level"] != level or p["pwm"] is not None:
                 p["level"], p["pwm"] = level, None
                 self.pin_changed(gpio)
+            if falling:
+                self.trigger_sonar(gpio)
             return {"ok": True}
         if op == "pwm":
             if p["mode"] != "output":
@@ -352,6 +371,44 @@ class Board:
                 adc[ce] = {"vref": vref, "ch": ch}
         self.adc = adc
 
+    # ---- 感測器 ----
+
+    def set_sensors(self, data):
+        """網頁送來的感測器：{"sonar": [{"trig": [24], "echo": [25], "echoUs": 2915}], "dht": [{"gpio": [4], "temp": 25, "hum": 60}]}"""
+        sonar, dht = [], []
+        for s in data.get("sonar") or []:
+            try:
+                sonar.append({"trig": [int(g) for g in s["trig"]], "echo": [int(g) for g in s["echo"]],
+                              "echo_us": max(0, min(100000, int(s["echoUs"])))})
+            except (TypeError, ValueError, KeyError):
+                continue
+        for d in data.get("dht") or []:
+            try:
+                dht.append({"gpio": [int(g) for g in d["gpio"]], "temp": float(d["temp"]), "hum": float(d["hum"])})
+            except (TypeError, ValueError, KeyError):
+                continue
+        self.sensors = {"sonar": sonar, "dht": dht}
+
+    def trigger_sonar(self, gpio):
+        """Trig 腳的高電位結束：通知持有 Echo 腳的程式，產生代表距離的高電位脈衝"""
+        for s in self.sensors["sonar"]:
+            if gpio not in s["trig"]:
+                continue
+            for echo in s["echo"]:
+                p = self.pins.get(echo)
+                client = p and p["mode"] != "output" and self.programs.get(p["owner"])
+                if client:
+                    event = {"ev": "pulse", "chip": 0, "gpio": echo,
+                             "delay_us": SONAR_DELAY_US, "width_us": s["echo_us"]}
+                    client["writer"].write((json.dumps(event) + "\n").encode())
+
+    def dht_reading(self, gpio):
+        """接在這支腳上的 DHT11 目前的溫溼度（沒有接好的 DHT11 就是 None，程式會讀不到資料）"""
+        for d in self.sensors["dht"]:
+            if gpio in d["gpio"]:
+                return {"temp": d["temp"], "hum": d["hum"]}
+        return None
+
     # ---- 來自網頁的輸入 ----
 
     def set_external(self, gpio, level):
@@ -371,6 +428,27 @@ def load_circuit():
         return json.loads(CIRCUIT_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"version": 1, "parts": [], "wires": []}
+
+
+def load_lesson():
+    try:
+        lesson = json.loads(LESSON_FILE.read_text(encoding="utf-8"))
+        return lesson if isinstance(lesson, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_lesson(lesson):
+    try:
+        if lesson is None:
+            LESSON_FILE.unlink(missing_ok=True)
+            return
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = LESSON_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(lesson, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(LESSON_FILE)
+    except OSError as e:
+        log.warning("無法儲存教學模式：%s", e)
 
 
 def save_circuit(circuit):
@@ -463,11 +541,18 @@ async def websocket(request):
                     board.set_external(gpio, data.get("level"))
             elif data.get("type") == "adc" and isinstance(data.get("devices"), dict):
                 board.set_adc(data["devices"])
+            elif data.get("type") == "sensors":
+                board.set_sensors(data)
             elif data.get("type") == "circuit" and isinstance(data.get("circuit"), dict):
                 # 電路改變：存檔，並通知其他分頁
                 board.circuit = data["circuit"]
                 save_circuit(board.circuit)
                 board.broadcast({"type": "circuit", "circuit": board.circuit}, exclude=ws)
+            elif data.get("type") == "lesson" and (data.get("lesson") is None or isinstance(data.get("lesson"), dict)):
+                # 教學模式開始或結束：存檔，並通知其他分頁
+                board.lesson = data["lesson"]
+                save_lesson(board.lesson)
+                board.broadcast({"type": "lesson", "lesson": board.lesson}, exclude=ws)
     finally:
         board.browsers.discard(ws)
     return ws

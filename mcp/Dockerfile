@@ -18,7 +18,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
  && npm cache clean --force
 
 # 保持 ../sim/static 的相對位置，跟 repo 裡一樣
-COPY sim/static/board.js sim/static/circuit.js sim/static/i18n.js /opt/pisim/sim/static/
+COPY sim/static/board.js sim/static/circuit.js sim/static/i18n.js sim/static/lesson.js /opt/pisim/sim/static/
 COPY mcp/*.mjs ./
 
 # 杜邦線庫存存在 /data（docker-compose 用 volume 保存）；用一般使用者執行

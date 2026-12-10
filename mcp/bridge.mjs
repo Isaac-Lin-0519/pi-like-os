@@ -1,8 +1,9 @@
 // ==================================================================
 // 跟 sim（虛擬麵包板伺服器）的連線：當成另一個瀏覽器分頁連到 /ws
 //
-//   收：snapshot（第一次連上）、circuit（網頁改了電路）、pin（腳位狀態改變）、programs
+//   收：snapshot（第一次連上）、circuit（網頁改了電路）、pin（腳位狀態改變）、programs、lesson（教學模式）
 //   送：{"type": "circuit", "circuit": {...}}，伺服器存檔後廣播給網頁，網頁馬上重畫
+//       {"type": "lesson", "lesson": {...} 或 null}，開始或結束教學模式
 //
 // 用 Node 內建的 WebSocket，不另裝套件。
 // ==================================================================
@@ -20,6 +21,7 @@ export class Bridge {
     this.circuit = null;
     this.pins = {};          // gpio → 伺服器的腳位狀態
     this.programs = [];
+    this.lesson = null;      // 教學模式（沒有在教學時是 null）
   }
 
   // 確定已連上並收到 snapshot；連不上就丟出錯誤（訊息給 AI 看）
@@ -55,6 +57,7 @@ export class Bridge {
           for (const p of msg.pins || []) this.pins[p.gpio] = p;
           this.programs = msg.programs || [];
           this.circuit = normalize(msg.circuit);
+          this.lesson = msg.lesson ?? null;
           done();
         } else if (msg.type === "circuit") {
           this.circuit = normalize(msg.circuit);
@@ -62,6 +65,8 @@ export class Bridge {
           this.pins[msg.pin.gpio] = msg.pin;
         } else if (msg.type === "programs") {
           this.programs = msg.programs || [];
+        } else if (msg.type === "lesson") {
+          this.lesson = msg.lesson ?? null;
         }
       });
       ws.addEventListener("error", () => done(new Error(NOT_RUNNING)));
@@ -75,7 +80,7 @@ export class Bridge {
   // 目前的電路與腳位狀態
   async state() {
     await this.connect();
-    return { circuit: this.circuit, pins: this.pins, programs: this.programs };
+    return { circuit: this.circuit, pins: this.pins, programs: this.programs, lesson: this.lesson };
   }
 
   // 寫入整份電路（伺服器存檔並通知網頁）
@@ -84,6 +89,13 @@ export class Bridge {
     const data = normalize(circuit);
     this.ws.send(JSON.stringify({ type: "circuit", circuit: data }));
     this.circuit = data;
+  }
+
+  // 開始（lesson 物件）或結束（null）教學模式
+  async writeLesson(lesson) {
+    await this.connect();
+    this.ws.send(JSON.stringify({ type: "lesson", lesson }));
+    this.lesson = lesson;
   }
 
   close() {

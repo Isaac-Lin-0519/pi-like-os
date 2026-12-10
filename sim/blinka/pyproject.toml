@@ -1,0 +1,19 @@
+# 模擬版 Adafruit-Blinka 的套件設定
+# 版本號與 PyPI 上真正的 Adafruit-Blinka 相同；pip.conf 讓它只從虛擬麵包板伺服器下載。
+# 只提供 DHT11 溫溼度感測器（adafruit-circuitpython-dht）用得到的部分：
+#   board、digitalio、microcontroller、pulseio（I2C、SPI 等還不支援）
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "Adafruit-Blinka"
+version = "10.4.0"
+description = "CircuitPython APIs for non-CircuitPython versions of Python（pi-like-os 模擬版：腳位經由模擬版 lgpio 送到虛擬麵包板）"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = ["lgpio==0.2.2.0"]
+
+[tool.setuptools]
+py-modules = ["board", "digitalio", "pulseio", "busio"]
+packages = ["microcontroller", "adafruit_blinka"]

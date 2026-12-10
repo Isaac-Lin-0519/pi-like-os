@@ -16,6 +16,12 @@
 //   可變電阻    兩個串聯的電阻，比例由旋鈕位置決定（中間腳＝滑動端）
 //   RGB LED     三顆 LED 共用一支腳（共陰極或共陽極）
 //   MCP3008     類比輸入是高阻抗（不影響電路）；量到的電壓由伺服器用 SPI 回覆給程式
+//   七段顯示器  8 顆 LED（a～g、小數點）共用 COM 腳（5161AS 是共陰極）
+//   光敏電阻    電阻值隨光線變化（GL5528：10 lux 約 15kΩ，全暗約 1MΩ）
+//   HC-SR501    OUT 腳是推挽輸出：有人 3.3V、沒人 0V（VCC 要 4.5V 以上才會動作）
+//   HC-SR04     Trig 是高阻抗輸入；Echo 是 5V 推挽輸出（平常 0V，回波時 5V，要分壓才能接 GPIO）
+//   蜂鳴器模組  I/O 經 1kΩ 接到 PNP 電晶體的基極（射極接 VCC）：I/O 比 VCC 低 0.7V 以上就響（低電位觸發）
+//   DHT11       Grove 模組的 SIG 有 10kΩ 上拉到 VCC；資料由容器端的模擬版 Blinka 依時序產生
 //   杜邦線      理想導線
 // ==================================================================
 
@@ -65,6 +71,71 @@ export function mcp3008Target(num) {
   const key = MCP3008_TARGET[num];
   return !key ? null : key === "GND" ? "GND" : t(key);
 }
+
+// ------------------------------------------------------------------
+// 七段顯示器 5161AS（0.56 吋、紅色、共陰極）：元件的第 i 支腳＝顯示器的第 i+1 腳
+//   下排左到右：第 1～5 腳 E、D、COM、C、DP；上排右到左：第 6～10 腳 B、A、COM、F、G
+//   兩支 COM 在顯示器裡面是相通的
+// ------------------------------------------------------------------
+export const SEVENSEG_PINS = ["E", "D", "COM", "C", "DP", "B", "A", "COM", "F", "G"];
+export const SEGMENTS = ["A", "B", "C", "D", "E", "F", "G", "DP"];
+export const SEG_VF = 2.0;
+const SEG_COM = [2, 7];
+export const segName = (seg) => (seg === "DP" ? "dp" : seg.toLowerCase());   // 畫面上的寫法：a～g、dp
+// gpiozero LEDCharDisplay 預設字型（gpiozero/fonts/7seg.txt）裡的數字，加上課堂用的「-」
+const SEG_FONT = {
+  "0": "ABCDEF", "1": "BC", "2": "ABDEG", "3": "ABCDG", "4": "BCFG", "5": "ACDFG",
+  "6": "ACDEFG", "7": "ABC", "8": "ABCDEFG", "9": "ABCDFG", "-": "G",
+};
+// 亮的段 → 顯示的字（認不出來就回傳 null）
+export function segmentChar(lit) {
+  const key = SEGMENTS.slice(0, 7).filter((s) => lit.includes(s)).join("");
+  if (!key) return " ";
+  for (const [ch, segs] of Object.entries(SEG_FONT)) if (segs === key) return ch + (lit.includes("DP") ? "." : "");
+  return null;
+}
+
+// ------------------------------------------------------------------
+// 光敏電阻 GL5528：R ＝ R10 ×（照度 ÷ 10 lux）^(−γ)，全暗時約 1MΩ
+// 畫面上的光線滑桿 light 是 0～1：0＝全暗，其餘依對數換算成 0.1～10000 lux
+// ------------------------------------------------------------------
+export const LDR_R10 = 15000;
+export const LDR_GAMMA = 0.7;
+export const LDR_DARK = 1e6;
+export function ldrLux(light) {
+  return light > 0 ? 10 ** (-1 + 5 * Math.min(1, light)) : 0;
+}
+export function ldrOhms(light) {
+  const lux = ldrLux(light);
+  if (!(lux > 0)) return LDR_DARK;
+  return Math.min(LDR_DARK, LDR_R10 * (lux / 10) ** -LDR_GAMMA);
+}
+
+// ------------------------------------------------------------------
+// 模組的腳：元件的第 i 支腳，也是插在麵包板上時由左到右的順序（使用者對照實物確認過的）
+//   HC-SR04   感測頭朝外（背面朝向自己）時由左到右：Gnd、Echo、Trig、Vcc
+//   蜂鳴器    由左到右：VCC、I/O、GND
+//   HC-SR501  由左到右：VCC、OUT、GND
+//   DHT11     Grove 接頭的順序：SIG（黃）、NC（白）、VCC（紅）、GND（黑）
+// ------------------------------------------------------------------
+export const MODULE_PINS = {
+  hcsr04: ["Gnd", "Echo", "Trig", "Vcc"],
+  pir: ["VCC", "OUT", "GND"],
+  buzzer: ["VCC", "I/O", "GND"],
+  dht11: ["SIG", "NC", "VCC", "GND"],
+};
+export const modulePin = (type, name) => MODULE_PINS[type].indexOf(name);
+export const SONAR_MIN_CM = 2;
+export const SONAR_MAX_CM = 400;
+export const SONAR_NO_ECHO_US = 38000;      // 前方沒有東西時，Echo 維持高電位約 38ms
+export const SPEED_OF_SOUND = 34300;        // cm/s（課堂程式也用 34300）
+export const DHT_RANGE = { temp: [0, 50], hum: [20, 90] };   // DHT11 的量測範圍
+const R_MODULE_OUT = 100;     // 模組推挽輸出的內阻（Ω）
+const R_DHT_PULLUP = 10000;   // Grove DHT11 模組上的上拉電阻
+const R_BUZZER_BASE = 1000;   // 蜂鳴器模組 I/O 到電晶體基極的電阻
+const VBE = 0.7;
+const BUZZER_ON_A = 0.1e-3;   // 基極電流超過這個值，電晶體就導通
+const ACTIVE_BUZZER_HZ = 2300;
 
 // ------------------------------------------------------------------
 // 40 pin 排針（Raspberry Pi 4 Model B）：實體腳位 → 名稱
@@ -159,16 +230,20 @@ function solveLinear(A, b) {
 // 主程式
 //
 // circuit = {
-//   parts: [{ id, type: "led"|"rgbled"|"resistor"|"button"|"pot"|"mcp3008",
-//             pins: [點編號或 null, ...], color?, ohms?, pressed?, pos?（旋鈕 0～1）, common? }],
+//   parts: [{ id, type: "led"|"rgbled"|"resistor"|"button"|"pot"|"mcp3008"|"sevenseg"|"ldr"|"hcsr04"|"pir"|"buzzer"|"dht11",
+//             pins: [點編號或 null, ...], color?, ohms?, pressed?, pos?（旋鈕 0～1）, common?,
+//             light?（光線 0～1）, distance?（cm）, temp?（°C）, hum?（%）, kind?（蜂鳴器 "passive"|"active"） }],
 //   wires: [{ id, a: 點編號或 null, b: 點編號或 null }],
 // }
 //   點編號：麵包板的孔 "bb:a12"、"bb:top+:3"；排針 "hdr:12"
 //   按鈕的 4 支腳：0–1 永遠相通、2–3 永遠相通，按下時 0/1 與 2/3 相通
 //
 // pins = { gpio號碼: { mode: "free"|"input"|"alert"|"output", level, pull, pwm } }（來自伺服器）
+//
+// 只在畫面上用、不存檔的狀態也放在元件上：按鈕 pressed、人體感應 motion
+// opts.echoHigh：把這個 id 的 HC-SR04 的 Echo 當成正在輸出高電位（檢查分壓、找出 Echo 接到哪支 GPIO 用）
 // ------------------------------------------------------------------
-export function simulate(circuit, pins = {}) {
+export function simulate(circuit, pins = {}, opts = {}) {
   const ds = new DisjointSet();
   const issues = [];
 
@@ -200,6 +275,7 @@ export function simulate(circuit, pins = {}) {
       if (p.pins[0] && p.pins[1]) ds.union(p.pins[0], p.pins[1]);
       if (p.pins[2] && p.pins[3]) ds.union(p.pins[2], p.pins[3]);
     }
+    if (p.type === "sevenseg" && p.pins[SEG_COM[0]] && p.pins[SEG_COM[1]]) ds.union(p.pins[SEG_COM[0]], p.pins[SEG_COM[1]]);
   }
 
   // 節點編號（GND 是參考點 = -1）
@@ -257,10 +333,38 @@ export function simulate(circuit, pins = {}) {
   }
 
   // ---- 元件 ----
-  const leds = [], resistors = [], buttons = [], chips = [];
+  //   leds：會發光的 LED（含 RGB、七段顯示器的每一段）；diodes：模組裡的二極體（電晶體的基極）
+  //   modules：有電源腳的模組；out 是模組的輸出（依電源與狀態在求解時開關）
+  const leds = [], resistors = [], buttons = [], chips = [], diodes = [], modules = [];
   for (const p of circuit.parts) {
     const nets = p.pins.map(netOf);
-    if (p.type === "led") {
+    const pin = (name) => nets[modulePin(p.type, name)];
+    if (p.type === "sevenseg") {
+      const com = nets[SEG_COM[0]] ?? nets[SEG_COM[1]];
+      for (const seg of SEGMENTS) {
+        leds.push({ part: p, id: `${p.id}:${seg}`, seg, label: t("c.segLabel", { seg: segName(seg) }),
+          a: nets[SEVENSEG_PINS.indexOf(seg)], c: com, vf: SEG_VF, on: false, current: 0 });
+      }
+    } else if (p.type === "ldr") {
+      resistors.push({ part: p, ldr: true, a: nets[0], b: nets[1], ohms: ldrOhms(p.light ?? 0.5), current: 0 });
+    } else if (p.type === "dht11") {
+      resistors.push({ part: p, internal: true, a: pin("SIG"), b: pin("VCC"), ohms: R_DHT_PULLUP, current: 0 });
+      modules.push({ part: p, nets, vcc: pin("VCC"), gnd: pin("GND") });
+    } else if (p.type === "buzzer") {
+      // 基極電流從 VCC（射極）經過 B-E 接面和 1kΩ 流進 I/O
+      const base = { part: p, internal: true, a: pin("VCC"), c: pin("I/O"), vf: VBE, r: R_BUZZER_BASE, on: false, current: 0 };
+      diodes.push(base);
+      modules.push({ part: p, nets, vcc: pin("VCC"), gnd: pin("GND"), base });
+    } else if (p.type === "pir") {
+      const out = { kind: "module", net: pin("OUT"), g: 1 / R_MODULE_OUT, v: 0, off: true };
+      sources.push(out);
+      modules.push({ part: p, nets, vcc: pin("VCC"), gnd: pin("GND"), out, minV: 4.5, level: () => (p.motion ? V_GPIO : 0) });
+    } else if (p.type === "hcsr04") {
+      const out = { kind: "module", net: pin("Echo"), g: 1 / R_MODULE_OUT, v: 0, off: true };
+      sources.push(out);
+      modules.push({ part: p, nets, vcc: pin("Vcc"), gnd: pin("Gnd"), out, minV: 4.5,
+        level: (vcc) => (opts.echoHigh === p.id ? vcc : 0) });
+    } else if (p.type === "led") {
       const key = LED_COLORS[p.color] ? p.color : "red";
       leds.push({ part: p, id: p.id, label: t("c.ledLabel", { color: colorName(key) }), a: nets[0], c: nets[1],
         vf: LED_COLORS[key].vf, on: false, current: 0 });
@@ -285,11 +389,13 @@ export function simulate(circuit, pins = {}) {
       buttons.push({ part: p, a: nets[0] ?? nets[1], b: nets[2] ?? nets[3] });
     }
   }
+  const junctions = [...leds, ...diodes];
 
-  // ---- 組矩陣、求解；LED 依導通與否反覆修正，直到狀態穩定 ----
+  // ---- 組矩陣、求解；LED 依導通與否、模組依有沒有電反覆修正，直到狀態穩定 ----
   const n = index.size;
   let volts = new Array(n).fill(0);
-  const V = (net) => (net === null ? NaN : net === -1 ? 0 : volts[net]);
+  const V = (net) => (net === null || net === undefined ? NaN : net === -1 ? 0 : volts[net]);
+  const supplyOf = (m) => V(m.vcc) - V(m.gnd);   // 模組的電源電壓（沒接好是 NaN）
 
   const solveOnce = () => {
     const A = Array.from({ length: n }, () => new Array(n).fill(0));
@@ -304,17 +410,17 @@ export function simulate(circuit, pins = {}) {
     const inject = (x, i) => { if (x !== null && x >= 0) b[x] += i; };
 
     for (const s of sources) {
-      if (s.net === null || s.net === -1) continue;
+      if (s.net === null || s.net === -1 || s.off) continue;
       conductance(s.net, -1, s.g);
       inject(s.net, s.g * s.v);
     }
     for (const r of resistors) conductance(r.a, r.b, 1 / r.ohms);
     for (const btn of buttons) if (btn.part.pressed) conductance(btn.a, btn.b, 1 / R_BUTTON);
-    for (const led of leds) {
+    for (const led of junctions) {
       if (led.a === null || led.c === null || led.a === led.c) continue;
       if (led.on) {
-        // 導通：I = (Va − Vc − Vf) / R_LED
-        const g = 1 / R_LED;
+        // 導通：I = (Va − Vc − Vf) / R（LED 用 R_LED）
+        const g = 1 / (led.r ?? R_LED);
         conductance(led.a, led.c, g);
         inject(led.a, g * led.vf);
         inject(led.c, -g * led.vf);
@@ -325,10 +431,23 @@ export function simulate(circuit, pins = {}) {
     volts = n ? solveLinear(A, b) : [];
   };
 
+  // 模組的輸出：電源電壓夠才會動作，沒電時輸出腳是高阻抗
+  const updateModules = () => {
+    let changed = false;
+    for (const m of modules) {
+      if (!m.out) continue;
+      const supply = supplyOf(m);
+      const on = supply >= m.minV;
+      const v = on ? m.level(Math.min(supply, 5.5)) : 0;
+      if (m.out.off === on || Math.abs(m.out.v - v) > 1e-6) { m.out.off = !on; m.out.v = v; changed = true; }
+    }
+    return changed;
+  };
+
   for (let iter = 0; iter < 30; iter++) {
     solveOnce();
-    let changed = false;
-    for (const led of leds) {
+    let changed = updateModules();
+    for (const led of junctions) {
       if (led.a === null || led.c === null || led.a === led.c) continue;
       const vd = V(led.a) - V(led.c);
       if (!led.on && vd > led.vf + 1e-9) { led.on = true; changed = true; }
@@ -338,8 +457,8 @@ export function simulate(circuit, pins = {}) {
   }
 
   // ---- 計算電流 ----
-  for (const led of leds) {
-    if (led.on) led.current = (V(led.a) - V(led.c) - led.vf) / R_LED;
+  for (const led of junctions) {
+    if (led.on) led.current = (V(led.a) - V(led.c) - led.vf) / (led.r ?? R_LED);
     led.voltage = led.a === null || led.c === null ? 0 : V(led.a) - V(led.c);
   }
   for (const r of resistors) {
@@ -359,10 +478,10 @@ export function simulate(circuit, pins = {}) {
   };
   for (const r of resistors) link(r.a, r.b);
   for (const btn of buttons) if (btn.part.pressed) link(btn.a, btn.b);
-  for (const led of leds) if (led.on) link(led.a, led.c);
+  for (const led of junctions) if (led.on) link(led.a, led.c);
   const driven = (start, exclude) => {
     const seeds = new Set([-1]);
-    for (const s of sources) if (s !== exclude && s.net !== null) seeds.add(s.net);
+    for (const s of sources) if (s !== exclude && s.net !== null && !s.off) seeds.add(s.net);
     const seen = new Set([start]);
     const queue = [start];
     while (queue.length) {
@@ -401,22 +520,41 @@ export function simulate(circuit, pins = {}) {
   const partPinsOn = (net) => (members.get(net) || []).filter((m) => m.part);
 
   const reportedLoose = new Set();
+  const loose = (p, label) => {
+    if (!reportedLoose.has(p.id)) issues.push({ level: "info", part: p.id, text: t("c.loose", { label }) });
+    reportedLoose.add(p.id);
+  };
+  // 七段顯示器的 8 段分開算，提示合併成一則（不然一次會跳出 8 個警告）
+  const segStates = new Map();
+  const segState = (p) => {
+    if (!segStates.has(p.id)) {
+      const nets = p.pins.map(netOf);
+      // 沒跨在中間的溝上：上下兩排同一行的腳（第 1 和 10 腳、2 和 9 腳…）會被連在一起
+      const gap = [0, 1, 3, 4].some((i) => nets[i] !== null && nets[i] === nets[9 - i]);
+      segStates.set(p.id, { part: p, com: nets[SEG_COM[0]], gap, shorted: [], reversed: false,
+        noResistor: [], tooMuch: [], lit: [], avg: [] });
+    }
+    return segStates.get(p.id);
+  };
   const ledResults = leds.map((led) => {
     const p = led.part;
     const label = led.label;
+    const seg = led.seg ? segState(p) : null;
     const res = { id: led.id, on: led.on && led.current > 0, current: Math.max(0, led.current), brightness: 0 };
     const unplugged = p.pins.some((pt) => !pt);
     if (unplugged) {
-      if (!reportedLoose.has(p.id)) issues.push({ level: "info", part: p.id, text: t("c.loose", { label: p.type === "rgbled" ? "RGB LED" : label }) });
-      reportedLoose.add(p.id);
+      loose(p, p.type === "rgbled" || p.type === "sevenseg" ? t(`part.${p.type}`) : label);
       return res;
     }
+    if (seg?.gap) return res;
     if (led.a === led.c) {
-      issues.push({ level: "warn", part: p.id, text: t("c.ledShorted", { label }) });
+      if (seg) seg.shorted.push(segName(led.seg));
+      else issues.push({ level: "warn", part: p.id, text: t("c.ledShorted", { label }) });
       return res;
     }
     // 反接：陰極電位比陽極高
     if (!led.on && led.voltage < -1.0) {
+      if (seg) { seg.reversed = true; return res; }
       const how = t(p.type !== "rgbled" ? "c.howLed" : p.common === "anode" ? "c.howRgbAnode" : "c.howRgbCathode");
       issues.push({ level: "warn", part: p.id, text: t("c.reversed", { label, how }) });
       return res;
@@ -444,6 +582,12 @@ export function simulate(circuit, pins = {}) {
     }
     const measured = t("c.measured", { i: formatCurrent(res.current) }) + (duty < 1 ? t("c.pwmAvg", { i: formatCurrent(avg) }) : "");
     const formulaText = formula ? t("c.sentence", { s: formula }) : "";
+    if (seg) {
+      if (!series && mA > GPIO_MAX_MA) seg.noResistor.push(segName(led.seg));
+      else if (mA > LED_MAX_MA) seg.tooMuch.push(segName(led.seg));
+      if (mA >= 0.1) { seg.lit.push(led.seg); seg.avg.push(avg); }
+      return res;
+    }
     if (!series && mA > GPIO_MAX_MA) {
       issues.push({ level: "danger", part: p.id, text: t("c.noResistor", { label, measured, max: GPIO_MAX_MA }) });
     } else if (mA > LED_MAX_MA) {
@@ -456,12 +600,42 @@ export function simulate(circuit, pins = {}) {
     return res;
   });
 
+  // ---- 七段顯示器 ----
+  const sep = t("props.listSep");
+  const segResults = {};
+  for (const s of segStates.values()) {
+    const p = s.part;
+    const lit = SEGMENTS.filter((x) => s.lit.includes(x));
+    const char = segmentChar(lit);
+    segResults[p.id] = { lit, char };
+    if (reportedLoose.has(p.id)) continue;
+    const warn = (level, key, params = {}) => issues.push({ level, part: p.id, text: t(key, params) });
+    if (s.gap) { warn("warn", "c.segGap"); continue; }
+    if (s.shorted.length) warn("warn", "c.segShorted", { segs: s.shorted.join(sep) });
+    if (s.reversed) warn("warn", "c.segReversed");
+    if (s.noResistor.length) warn("danger", "c.segNoResistor", { segs: s.noResistor.join(sep), max: GPIO_MAX_MA });
+    if (s.tooMuch.length) warn("danger", "c.segTooMuch", { segs: s.tooMuch.join(sep), max: LED_MAX_MA });
+    if (lit.length) {
+      const avg = s.avg.reduce((x, y) => x + y, 0) / s.avg.length;
+      warn("ok", "c.segShow", {
+        char: char === null ? t("c.segUnknown") : char === " " ? "" : t("c.segChar", { ch: char }),
+        segs: lit.map(segName).join(sep), i: formatCurrent(avg) });
+    } else if (!s.reversed && !s.shorted.length && s.com !== -1) {
+      warn("info", "c.segCom");
+    }
+  }
+
   for (const r of resistors) {
     const p = r.part;
-    if (r.pot) continue;
+    if (r.pot || r.internal || r.ldr) continue;
     if (r.a !== null && r.a === r.b && partPinsOn(r.a).length > 2) {
       issues.push({ level: "info", part: p.id, text: t("c.resShorted", { r: formatOhms(r.ohms) }) });
     }
+  }
+
+  // ---- 光敏電阻與模組：有腳沒插好 ----
+  for (const p of circuit.parts) {
+    if (["ldr", "hcsr04", "pir", "buzzer", "dht11"].includes(p.type) && p.pins.some((pt) => !pt)) loose(p, t(`part.${p.type}`));
   }
 
   // ---- 可變電阻 ----
@@ -480,6 +654,112 @@ export function simulate(circuit, pins = {}) {
   // ---- MCP3008 ----
   const hdrNet = (phys) => netOf(`hdr:${phys}`);
   const adc = chips.map((chip) => analyzeMcp3008(chip, { V, hdrNet, members, driven, issues, net3v3, net5v }));
+
+  // ---- 模組 ----
+  // 從某個節點出發、經過電阻（不含模組內部的電阻）能到哪些 GPIO；遇到 GND、3V3、5V 就停
+  const stopNets = new Set([-1, net3v3, net5v]);
+  const reachGpios = (start) => {
+    if (start === null || start === undefined || stopNets.has(start)) return [];
+    const seen = new Set([start]);
+    const queue = [start];
+    while (queue.length) {
+      const x = queue.shift();
+      for (const r of resistors) {
+        if (r.internal) continue;
+        const y = r.a === x ? r.b : r.b === x ? r.a : null;
+        if (y === null || seen.has(y)) continue;
+        seen.add(y);
+        if (!stopNets.has(y)) queue.push(y);
+      }
+    }
+    return gpioPins.filter((g) => g.net !== null && seen.has(g.net) && !stopNets.has(g.net));
+  };
+  const gpioText = (g) => t("c.gpioPin", { g: g.gpio, phys: g.phys });
+  const clamp = (x, [lo, hi]) => Math.max(lo, Math.min(hi, x));
+  const moduleResults = {};
+  const sensors = { sonar: [], dht: [] };
+  for (const m of opts.inner ? [] : modules) {
+    const p = m.part;
+    if (reportedLoose.has(p.id)) continue;
+    const supply = supplyOf(m);
+    const v = Number.isFinite(supply) ? supply.toFixed(1) : "0";
+    const say = (level, key, params = {}) => issues.push({ level, part: p.id, text: t(key, params) });
+    const pinNet = (name) => m.nets[modulePin(p.type, name)];
+
+    if (p.type === "hcsr04") {
+      // HC-SR04：Trig 收到 10µs 的高電位後送出超音波，Echo 輸出高電位的時間＝來回的時間
+      const powered = supply >= m.minV;
+      const distance = Math.max(SONAR_MIN_CM, p.distance ?? 100);
+      const res = { id: p.id, trig: [], echo: [], distance, ok: false,
+        echoUs: distance > SONAR_MAX_CM ? SONAR_NO_ECHO_US : Math.round(2 * distance / SPEED_OF_SOUND * 1e6) };
+      moduleResults[p.id] = { powered };
+      if (!(supply >= 1)) say("warn", "c.sonarNoPower");
+      else if (!powered) say("warn", "c.sonarLowPower", { v });
+      const trigs = reachGpios(pinNet("Trig"));
+      res.trig = trigs.map((g) => g.gpio);
+      if (!trigs.length) say("warn", "c.sonarNoTrig");
+      const echoes = reachGpios(pinNet("Echo"));
+      if (!echoes.length) say("warn", "c.sonarNoEcho");
+      // Echo 輸出高電位時 GPIO 那邊是幾伏特：把 Echo 當成高電位再算一次
+      let echoOk = echoes.length > 0, echoV = 0;
+      if (echoes.length && powered) {
+        const high = simulate(circuit, pins, { echoHigh: p.id, inner: true });
+        for (const g of echoes) {
+          const ev = high.gpio[g.gpio].voltage;
+          echoV = Math.max(echoV, ev);
+          if (ev > V_HIGH) res.echo.push(g.gpio);
+          if (ev > 3.6) { say("danger", "c.sonarEchoVolt", { pin: gpioText(g), v: ev.toFixed(1) }); echoOk = false; }
+          else if (ev <= V_HIGH) { say("warn", "c.sonarEchoLow", { pin: gpioText(g), v: ev.toFixed(1) }); echoOk = false; }
+        }
+      }
+      res.ok = powered && trigs.length > 0 && res.echo.length > 0;
+      if (res.ok && echoOk) {
+        say("ok", "c.sonarOk", { trig: gpioText(trigs[0]), echo: gpioText(echoes[0]), v: echoV.toFixed(1),
+          dist: distance > SONAR_MAX_CM ? t("c.sonarNothing") : t("c.sonarDist", { d: +distance.toFixed(1) }) });
+      }
+      sensors.sonar.push(res);
+    } else if (p.type === "pir") {
+      const powered = supply >= m.minV;
+      moduleResults[p.id] = { powered, motion: !!p.motion };
+      if (!(supply >= 1)) say("warn", "c.pirNoPower");
+      else if (!powered) say("warn", "c.pirLowPower", { v });
+      const outs = reachGpios(pinNet("OUT"));
+      if (!outs.length) say("warn", "c.pirNoGpio");
+      if (powered && outs.length) say("ok", "c.pirOk", { pin: gpioText(outs[0]), state: t(p.motion ? "c.pirMotion" : "c.pirIdle") });
+    } else if (p.type === "buzzer") {
+      // 蜂鳴器模組（PNP 低電位觸發）：I/O 低電位時基極有電流、電晶體導通
+      //   有源（active）：導通就響（內建振盪）；無源（passive）：要用 PWM 才會響，頻率＝PWM 頻率
+      const kind = p.kind === "active" ? "active" : "passive";
+      const ioNet = pinNet("I/O");
+      const ios = reachGpios(ioNet);
+      const io = gpioPins.find((g) => g.net !== null && g.net === ioNet);
+      const pwm = io?.state.mode === "output" ? io.state.pwm : null;
+      const baseOn = m.base.current > BUZZER_ON_A;
+      let mode = baseOn ? "dc" : "off";
+      // PWM 時求解器把輸出當成高電位；低電位那半週期的基極電流用公式估算
+      if (!baseOn && pwm && pwm[1] > 0 && pwm[1] < 100 && (supply - VBE) / (R_BUZZER_BASE + R_GPIO) > BUZZER_ON_A) mode = "pwm";
+      const hz = kind === "active" ? (mode === "off" ? 0 : ACTIVE_BUZZER_HZ) : (mode === "pwm" ? pwm[0] : 0);
+      moduleResults[p.id] = { powered: supply >= 1, kind, mode, hz, sounding: hz > 0 };
+      if (!(supply >= 1)) say("warn", "c.buzzerNoPower");
+      else if (supply > 4) say("warn", "c.buzzer5v");
+      if (!ios.length) say("warn", "c.buzzerNoGpio");
+      if (kind === "passive" && mode === "dc") say("info", "c.buzzerDc");
+      if (hz > 0) say("ok", "c.buzzerOn", { hz: Math.round(hz) });
+      else if (mode === "off" && supply >= 1 && ios.length) say("ok", "c.buzzerReady", { pin: gpioText(ios[0]) });
+    } else if (p.type === "dht11") {
+      const sigs = reachGpios(pinNet("SIG"));
+      const temp = Math.round(clamp(p.temp ?? 25, DHT_RANGE.temp) * 10) / 10;
+      const hum = Math.round(clamp(p.hum ?? 60, DHT_RANGE.hum));
+      const ok = supply >= 3 && sigs.length > 0;
+      moduleResults[p.id] = { powered: supply >= 3, temp, hum };
+      if (!(supply >= 1)) say("warn", "c.dhtNoPower");
+      else if (supply > 4) say("warn", "c.dht5v");
+      else if (supply < 3) say("warn", "c.dhtLowPower", { v });
+      if (!sigs.length) say("warn", "c.dhtNoGpio");
+      if (ok && supply <= 4) say("ok", "c.dhtOk", { pin: gpioText(sigs[0]), g: sigs[0].gpio, temp, hum });
+      sensors.dht.push({ id: p.id, gpio: sigs.map((g) => g.gpio), temp, hum, ok });
+    }
+  }
 
   for (const info of gpioPins) {
     const r = gpio[info.gpio];
@@ -512,8 +792,12 @@ export function simulate(circuit, pins = {}) {
   const pointNet = (point) => netOf(point);
   return {
     leds: Object.fromEntries(ledResults.map((r) => [r.id, r])),
-    resistors: Object.fromEntries(resistors.filter((r) => !r.pot).map((r) => [r.part.id, { current: r.current, power: r.current * r.current * r.ohms }])),
+    resistors: Object.fromEntries(resistors.filter((r) => !r.pot && !r.internal)
+      .map((r) => [r.part.id, { current: r.current, power: r.current * r.current * r.ohms, ohms: r.ohms }])),
     pots: potResults,
+    segs: segResults,
+    modules: moduleResults,
+    sensors,
     adc,
     gpio,
     issues,
@@ -538,7 +822,7 @@ function findSeries(led, resistors, partPinsOn) {
   for (const [ledNet, otherLedNet] of [[led.a, led.c], [led.c, led.a]]) {
     const parts = partPinsOn(ledNet);
     if (parts.length !== 2) continue;
-    const r = resistors.find((x) => !x.pot && x.part === parts.find((m) => m.part !== led.part)?.part);
+    const r = resistors.find((x) => !x.pot && !x.internal && x.part === parts.find((m) => m.part !== led.part)?.part);
     if (!r) continue;
     const far = r.a === ledNet ? r.b : r.a;
     // 電阻在 LED 陽極側：電源 → 電阻 → LED → GND；在陰極側：電源 → LED → 電阻 → GND

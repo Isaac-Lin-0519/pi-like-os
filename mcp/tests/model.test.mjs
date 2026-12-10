@@ -4,6 +4,8 @@ import { POINTS, PART_TYPES, pinPositions, pinsToPoints } from "../../sim/static
 import { parsePoint, pointName, pointText } from "../labels.mjs";
 import { EditHistory, applyOps, emptyCircuit, originFor, physicalConflicts, wireKind } from "../layout.mjs";
 import { inventoryReport, scenarioReport, wireUsage, wiringSteps } from "../report.mjs";
+import { addStep, buildLesson, lessonReport } from "../lesson.mjs";
+import { lessonProgress } from "../../sim/static/lesson.js";
 
 const id = (text) => parsePoint(text).id;
 const place = (circuit, ...ops) => {
@@ -58,6 +60,32 @@ const BUTTON_LED_OPS = [
   { op: "wire", from: "GPIO5", to: "a37" },
   { op: "wire", from: "j43", to: "bot-:43" },
   { op: "wire", from: "pin39", to: "bot-:2" },
+];
+
+// 新元件：HC-SR04（分壓）、HC-SR501、蜂鳴器、DHT11（照課堂接法）
+const MODULE_OPS = [
+  { op: "wire", from: "pin2", to: "top+:1" }, { op: "wire", from: "pin6", to: "top-:2" },
+  { op: "wire", from: "pin1", to: "bot+:1" }, { op: "wire", from: "pin9", to: "bot-:2" },
+  { op: "place", id: "us", type: "hcsr04", at: "a31", distance: 50 },
+  { op: "place", id: "r1k", type: "resistor", at: "d32", ohms: 1000, precision: true },
+  { op: "place", id: "r2k", type: "resistor", at: "c36", ohms: 2000, precision: true },
+  { op: "wire", from: "e34", to: "top+:34" }, { op: "wire", from: "e31", to: "top-:31" },
+  { op: "wire", from: "e33", to: "GPIO24" }, { op: "wire", from: "e36", to: "GPIO25" }, { op: "wire", from: "e40", to: "top-:40" },
+  { op: "place", id: "pir", type: "pir", at: "a45" },
+  { op: "wire", from: "e45", to: "top+:45" }, { op: "wire", from: "e46", to: "GPIO17" }, { op: "wire", from: "e47", to: "top-:47" },
+  { op: "place", id: "bz", type: "buzzer", at: "j51" },
+  { op: "wire", from: "f51", to: "bot+:51" }, { op: "wire", from: "f52", to: "GPIO18" }, { op: "wire", from: "f53", to: "bot-:53" },
+  { op: "place", id: "dht", type: "dht11", at: "j57", temp: 30, hum: 70 },
+  { op: "wire", from: "f57", to: "GPIO4" }, { op: "wire", from: "f59", to: "bot+:59" }, { op: "wire", from: "f60", to: "bot-:61" },
+];
+
+// 七段顯示器：只接 b、c 兩段（GPIO6、GPIO7），COM 接 GND
+const SEG_OPS = [
+  { op: "wire", from: "pin6", to: "top-:2" },
+  { op: "place", id: "seg", type: "sevenseg", at: "f10" },
+  { op: "place", id: "rb", type: "resistor", at: "a14", ohms: 220 },
+  { op: "place", id: "rc", type: "resistor", at: "j13", ohms: 220 },
+  { op: "wire", from: "b18", to: "GPIO6" }, { op: "wire", from: "i17", to: "GPIO7" }, { op: "wire", from: "a12", to: "top-:13" },
 ];
 
 const tests = {
@@ -259,6 +287,127 @@ const tests = {
     assert.equal(h.canUndo(c).ok, false);           // 現在的電路不是上次 MCP 寫的
     h.push(b, c); h.push(c, a); h.push(a, b);
     assert.equal(h.size, 2);                         // 最多保留 2 步
+  },
+
+  "新元件：腳位、精密電阻、屬性範圍"() {
+    const c = place(emptyCircuit(), ...MODULE_OPS);
+    const pins = (pid) => pinsToPoints(c.parts.find((p) => p.id === pid)).map(pointName);
+    assert.deepEqual(pins("us"), ["a31", "a32", "a33", "a34"]);
+    assert.deepEqual(pins("pir"), ["a45", "a46", "a47"]);
+    assert.deepEqual(pins("bz"), ["j51", "j52", "j53"]);
+    assert.equal(c.parts.find((p) => p.id === "r2k").precision, true);
+    assert.equal(c.parts.find((p) => p.id === "bz").kind, "passive");
+    // 2kΩ 只有精密電阻
+    const r = applyOps(emptyCircuit(), [{ op: "place", type: "resistor", at: "b3", ohms: 2000 }]);
+    assert.equal(r.ok, false);
+    assert.match(r.errors.join(), /precision: true/);
+    assert.equal(applyOps(emptyCircuit(), [{ op: "place", type: "hcsr04", at: "a3", distance: 1 }]).ok, false);
+    assert.equal(applyOps(emptyCircuit(), [{ op: "place", type: "dht11", at: "j3", temp: 80 }]).ok, false);
+    assert.equal(applyOps(emptyCircuit(), [{ op: "place", type: "buzzer", at: "j3", kind: "loud" }]).ok, false);
+    assert.equal(applyOps(emptyCircuit(), [{ op: "place", type: "led", at: "e7", color: "red", precision: true }]).ok, false);
+  },
+
+  "七段顯示器：本體蓋住的孔不能插；兩排腳要跨溝槽"() {
+    assert.equal(applyOps(emptyCircuit(), [{ op: "place", type: "sevenseg", at: "b10" }]).ok, false);
+    const r = applyOps(emptyCircuit(), [{ op: "place", type: "sevenseg", at: "f10" }, { op: "wire", from: "d12", to: "pin6" }]);
+    assert.equal(r.ok, false);
+    assert.match(r.errors.join(), /本體蓋住/);
+  },
+
+  "情境模擬：七段顯示器顯示 1"() {
+    const c = place(emptyCircuit(), ...SEG_OPS);
+    const r = scenarioReport(c, {}, { gpio: { 6: "high", 7: "high" } });
+    assert.match(r.text, /seg：顯示「1」，亮的段 b、c/);
+    assert.doesNotMatch(r.text, /seg:[A-G]/);              // 七段的每一段不要列在 LED 裡
+    assert.doesNotMatch(r.text, /\[危險\]/);
+    assert.match(scenarioReport(c, {}, { gpio: { 6: "low", 7: "low" } }).text, /seg：不亮/);
+  },
+
+  "情境模擬：模組（距離、有人、蜂鳴器、DHT11）"() {
+    const c = place(emptyCircuit(), ...MODULE_OPS);
+    const idle = scenarioReport(c, {}, { gpio: { 24: "low", 25: "input", 17: "input", 18: "high", 4: "input" } });
+    assert.match(idle.text, /us（HC-SR04）：前方 50 cm → Echo 高電位 2915 µs；Trig GPIO24、Echo GPIO25（程式量得到距離）/);
+    assert.match(idle.text, /pir（HC-SR501）：沒有人，OUT 0V/);
+    assert.match(idle.text, /bz（蜂鳴器，無源）：安靜/);
+    assert.match(idle.text, /dht（DHT11）：SIG GPIO4，30°C、70%（程式讀得到）/);
+    assert.doesNotMatch(idle.text, /\[危險\]|\[警告\]/);
+
+    const busy = scenarioReport(c, {}, {
+      gpio: { 25: "input", 17: "input", 18: "pwm:50" }, motion: ["pir"], distance: { us: 420 },
+    });
+    assert.match(busy.text, /前方沒有東西 → Echo 高電位 38000 µs/);
+    assert.match(busy.text, /pir（HC-SR501）：偵測到有人，OUT 3\.3V/);
+    assert.match(busy.text, /GPIO17（pin11）：輸入.*讀到 1/);
+    assert.match(busy.text, /bz（蜂鳴器，無源）：響/);
+
+    const bad = scenarioReport(c, {}, { motion: ["bz"], distance: { us: 1 }, light: { pir: 0.5 } });
+    assert.equal(bad.ok, false);
+    assert.match(bad.text, /不是 HC-SR501/);
+    assert.match(bad.text, /距離（cm）要在 2～450/);
+    assert.match(bad.text, /不是光敏電阻/);
+  },
+
+  "接線步驟：新元件的材料和插法"() {
+    const c = place(emptyCircuit(), ...MODULE_OPS, ...SEG_OPS.slice(1).map((op) => ({ ...op })));
+    const text = wiringSteps(c, {}, { male_male: 40, male_female: 40, female_female: 0 });
+    assert.match(text, /1kΩ 精密電阻 × 1/);
+    assert.match(text, /2kΩ 精密電阻 × 1/);
+    assert.match(text, /七段顯示器 5161AS（共陰極） × 1/);
+    assert.match(text, /蜂鳴器模組（無源） × 1/);
+    assert.match(text, /HC-SR04 超音波感測器 × 1/);
+    assert.match(text, /七段顯示器 seg（5161AS 共陰極）：小數點在右下、第 1 腳在左下.*第 1 腳（e）插 f10、第 5 腳（dp）插 f14、第 6 腳（b）插 b14、第 10 腳（g）插 b10/);
+    assert.match(text, /HC-SR04 超音波感測器 us：Gnd 插 a31、Echo 插 a32、Trig 插 a33、Vcc 插 a34/);
+    assert.match(text, /蜂鳴器模組 bz（無源、低電位觸發）：VCC 插 j51、I\/O 插 j52、GND 插 j53/);
+    assert.match(text, /DHT11 溫溼度感測器 dht（Grove 線）：黃線 SIG 插 j57/);
+    assert.doesNotMatch(text, /⚠/);
+  },
+
+  "教學模式：照 AI 的步驟開課；漏了、重複、不存在的 id 要說明"() {
+    const c = place(emptyCircuit(), ...BUTTON_LED_OPS);
+    const ids = [...c.parts.map((p) => p.id), ...c.wires.map((w) => w.id)];
+    const ok = buildLesson(c, { title: "按鈕 LED", steps: ids.map((id) => ({ id, note: `${id} 的說明` })) }, 123);
+    assert.ok(ok.lesson, ok.errors?.join("\n"));
+    assert.equal(ok.lesson.id, 123);
+    assert.equal(ok.lesson.steps.length, ids.length);
+    assert.equal(ok.lesson.steps[0].note, `${ids[0]} 的說明`);
+    const bad = buildLesson(c, { title: "x", steps: [{ id: ids[0] }, { id: ids[0] }, { id: "nope" }] });
+    assert.match(bad.errors.join("\n"), /重複了/);
+    assert.match(bad.errors.join("\n"), /「nope」不在電路裡/);
+    assert.match(bad.errors.join("\n"), /沒有排進步驟/);
+    assert.match(buildLesson(emptyCircuit(), { title: "x" }).errors.join(), /沒有東西/);
+  },
+
+  "教學模式：沒給步驟時照接線步驟的順序（元件 → GND 和電源 → 訊號線）"() {
+    const c = place(emptyCircuit(), ...BUTTON_LED_OPS);
+    const { lesson } = buildLesson(c, { title: "" });
+    assert.equal(lesson.title, "接線練習");
+    const refs = lesson.steps.map((s) => s.ref);
+    const kinds = refs.map((id) => (c.parts.some((p) => p.id === id) ? "part" : "wire"));
+    assert.deepEqual(kinds, [...kinds].sort((a, b) => (a === b ? 0 : a === "part" ? -1 : 1)));
+    assert.equal(refs[0], "r1");
+  },
+
+  "教學模式：進度報告有提示和答案；實物接好時把這一步放上去"() {
+    const answer = place(emptyCircuit(), ...BUTTON_LED_OPS);
+    const { lesson } = buildLesson(answer, { title: "按鈕 LED" });
+    let board = emptyCircuit();
+    let r = lessonReport(lesson, board);
+    assert.match(r.text, /進度：0／\d+ 步接好了，目前是第 1 步/);
+    assert.match(r.text, /→ 1\. 放 1kΩ 電阻：兩支腳插 b3 和 b7/);
+    assert.match(r.text, /confirm_step/);
+    // 學生放錯：1kΩ 放到 b4
+    board = place(board, { op: "place", id: "s1", type: "resistor", at: "b4", ohms: 1000 });
+    r = lessonReport(lesson, board);
+    assert.match(r.text, /學生放的 s1 不對/);
+    assert.match(r.text, /提示（先說這個）：腳的距離和方向都對了，只是整個要往左移 1 行。/);
+    assert.match(r.text, /答案（學生要求才說）：正確位置：兩支腳插 b3 和 b7/);
+    assert.match(r.text, /不在步驟裡的東西[\s\S]*s1（電阻 1kΩ）：b4、b8/);
+    // 學生在真的麵包板上接好了：放上去，id 跟答案一樣；被占用時加編號
+    board = addStep(lesson, emptyCircuit(), 0);
+    assert.equal(board.parts[0].id, "r1");
+    assert.equal(lessonProgress(lesson, board).current, 1);
+    const again = addStep(lesson, board, 0);
+    assert.equal(again.parts[1].id, "r1_2");
   },
 };
 

@@ -2,16 +2,17 @@
 // 電路的編輯與檢查（純函式，不連網路）
 //
 // 電路的格式跟網頁存檔（app.js 的 serialize()）一樣：
-//   { version: 2, parts: [{ id, type, x, y, rot, color?, ohms?, pos?, common?, role? }],
+//   { version: 2, parts: [{ id, type, x, y, rot, color?, ohms?, pos?, common?, role?,
+//                           precision?, light?, distance?, temp?, hum?, kind? }],
 //     wires: [{ id, a, b, color }] }
 // 元件用座標存位置；這裡把「第 1 腳插在哪個孔」換算成座標，幾何都用 board.js 的。
 // ==================================================================
 
 import {
-  LAYOUT_V1_OFFSET, P, PART_TYPES, POINTS, POT_VALUES, RESISTOR_VALUES, WIRE_COLORS,
+  LAYOUT_V1_OFFSET, P, PART_TYPES, POINTS, POT_VALUES, PRECISION_VALUES, RESISTOR_VALUES, WIRE_COLORS,
   pinLabel, pinPositions, pinsToPoints, pointAt, rotate,
 } from "../sim/static/board.js";
-import { HEADER, colorName, formatOhms } from "../sim/static/circuit.js";
+import { DHT_RANGE, HEADER, SONAR_MAX_CM, SONAR_MIN_CM, colorName, formatOhms } from "../sim/static/circuit.js";
 import { isHeader, isRail, parsePoint, pointName } from "./labels.mjs";
 
 export const CIRCUIT_VERSION = 2;
@@ -21,17 +22,26 @@ export const KIT_LED_COLORS = ["red", "green", "yellow", "blue"];
 export const JUMPER_OHMS = Math.min(...RESISTOR_VALUES);
 
 const ROTATIONS = { 0: 0, 90: 1, 180: 2, 270: 3 };
-const ID_PREFIX = { resistor: "r", led: "led", rgbled: "rgb", button: "btn", pot: "pot", mcp3008: "adc" };
-const TYPE_NAMES = {
-  resistor: "電阻", led: "LED", rgbled: "RGB LED", button: "按鈕", pot: "可變電阻", mcp3008: "MCP3008",
+const ID_PREFIX = {
+  resistor: "r", led: "led", rgbled: "rgb", button: "btn", pot: "pot", mcp3008: "adc",
+  sevenseg: "seg", ldr: "ldr", hcsr04: "us", pir: "pir", buzzer: "bz", dht11: "dht",
 };
-const PART_FIELDS = ["id", "type", "x", "y", "rot", "color", "ohms", "pos", "common", "role"];
+export const TYPE_NAMES = {
+  resistor: "電阻", led: "LED", rgbled: "RGB LED", button: "按鈕", pot: "可變電阻", mcp3008: "MCP3008",
+  sevenseg: "七段顯示器", ldr: "光敏電阻", hcsr04: "HC-SR04 超音波感測器", pir: "HC-SR501 人體感測器",
+  buzzer: "蜂鳴器模組", dht11: "DHT11 溫溼度感測器",
+};
+const PART_FIELDS = ["id", "type", "x", "y", "rot", "color", "ohms", "pos", "common", "role",
+  "precision", "light", "distance", "temp", "hum", "kind"];
+export const BUZZER_KINDS = { passive: "無源", active: "有源" };
 
 // 元件本體蓋住的孔（以孔距為單位、相對於元件原點、未旋轉）：實物上這些孔插不進別的東西
 const BODY_COVER = {
   resistor: [[1, 0], [2, 0], [3, 0]],   // 電阻平躺在兩腳之間
   pot: [[1, 0], [3, 0]],
   button: [[1, 0], [1, 3]],             // 按鈕中間那一行的 e、f
+  // 七段顯示器：兩排腳中間（顯示器本體平貼在麵包板上）
+  sevenseg: [0, 1, 2, 3, 4].flatMap((dx) => [1, 2, 3, 4, 5].map((dy) => [dx, dy])),
 };
 
 export const WIRE_KINDS = { male_male: "公對公", male_female: "公對母", female_female: "母對母" };
@@ -79,7 +89,8 @@ export function withPins(circuit) {
 export function partLabel(p) {
   if (p.role === "jumper") return `${p.id}（${formatOhms(p.ohms)} 當跳線用）`;
   const name = TYPE_NAMES[p.type] || p.type;
-  if (p.type === "resistor") return `${p.id}（${name} ${formatOhms(p.ohms)}）`;
+  if (p.type === "resistor") return `${p.id}（${p.precision ? "精密電阻" : name} ${formatOhms(p.ohms)}）`;
+  if (p.type === "buzzer") return `${p.id}（${name}，${BUZZER_KINDS[p.kind] || BUZZER_KINDS.passive}）`;
   if (p.type === "led") return `${p.id}（${colorName(p.color)} LED）`;
   if (p.type === "rgbled") return `${p.id}（RGB LED ${p.common === "anode" ? "共陽極" : "共陰極"}）`;
   if (p.type === "pot") return `${p.id}（${name} ${formatOhms(p.ohms || 10000)}）`;
@@ -248,9 +259,19 @@ export function applyOps(circuit, ops) {
         if (ohms !== JUMPER_OHMS) return fail(`當跳線用的電阻要用最小的 ${formatOhms(JUMPER_OHMS)}，阻值越小影響越小。`);
         part.ohms = ohms;
         part.role = "jumper";
-      } else if (type === "resistor") {
-        if (!RESISTOR_VALUES.includes(op.ohms)) return fail(`電阻的 ohms 要是材料包裡有的：${RESISTOR_VALUES.join("、")}。`);
+      } else if (type === "resistor" && op.precision === true) {
+        if (!PRECISION_VALUES.includes(op.ohms)) return fail(`精密電阻的 ohms 要是材料包裡有的：${PRECISION_VALUES.join("、")}。`);
         part.ohms = op.ohms;
+        part.precision = true;
+      } else if (type === "resistor") {
+        if (!RESISTOR_VALUES.includes(op.ohms)) {
+          const hint = PRECISION_VALUES.includes(op.ohms) ? `（${formatOhms(op.ohms)} 只有精密電阻，要加 precision: true）` : "";
+          return fail(`電阻的 ohms 要是材料包裡有的：${RESISTOR_VALUES.join("、")}${hint}。`);
+        }
+        part.ohms = op.ohms;
+      }
+      if (op.precision !== undefined && op.precision !== null && (type !== "resistor" || typeof op.precision !== "boolean")) {
+        return fail(`precision 只能用在電阻（true＝精密電阻）。`);
       }
       if (type === "led") {
         if (!KIT_LED_COLORS.includes(op.color)) return fail(`LED 的 color 要是材料包裡有的：${KIT_LED_COLORS.join("、")}。`);
@@ -268,6 +289,22 @@ export function applyOps(circuit, ops) {
         if (typeof pos !== "number" || pos < 0 || pos > 1) return fail(`pos（旋鈕位置）要在 0～1 之間。`);
         part.ohms = ohms;
         part.pos = pos;
+      }
+      const range = (key, lo, hi, def, label) => {
+        const v = op[key] ?? def;
+        if (typeof v !== "number" || !(v >= lo && v <= hi)) return `${label}要在 ${lo}～${hi} 之間。`;
+        part[key] = v;
+        return null;
+      };
+      const err = type === "ldr" ? range("light", 0, 1, 0.5, "light（光線，0＝全暗、1＝很亮）")
+        : type === "hcsr04" ? range("distance", SONAR_MIN_CM, SONAR_MAX_CM + 50, 100, "distance（前方物體的距離，cm；超過 400＝沒有東西）")
+        : type === "dht11" ? range("temp", ...DHT_RANGE.temp, 25, "temp（溫度 °C）") || range("hum", ...DHT_RANGE.hum, 60, "hum（濕度 %）")
+        : null;
+      if (err) return fail(err);
+      if (type === "buzzer") {
+        const kind = op.kind ?? "passive";
+        if (!BUZZER_KINDS[kind]) return fail(`蜂鳴器的 kind 只能是 passive（無源，要用 PWM）或 active（有源）。`);
+        part.kind = kind;
       }
       const bad = offBoard(part);
       if (bad) return fail(`${partLabel(part)} 的${bad}`);

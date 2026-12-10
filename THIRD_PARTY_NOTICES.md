@@ -9,6 +9,7 @@ pi-like-os 本身使用 [MIT 授權](LICENSE)。
 |---|---|---|---|
 | `sim/lgpio/lgpio.py` | [lgpio](https://abyz.me.uk/lg/py_lgpio.html)（joan2937） | Unlicense（公有領域） | 常數、錯誤訊息和部分函式說明沿用 lgpio，讓程式的行為和真的 lgpio 相同。程式碼是 pi-like-os 自己寫的 |
 | `sim/spidev/spidev.py` | [py-spidev](https://github.com/doceme/py-spidev) | MIT | 只沿用函式名稱與參數（API），讓程式不用改。程式碼和說明是 pi-like-os 自己寫的 |
+| `sim/blinka/` | [Adafruit Blinka](https://github.com/adafruit/Adafruit_Blinka) | MIT | 只沿用模組名稱、類別名稱與參數（API），讓 `adafruit_dht` 等程式不用改。程式碼和說明是 pi-like-os 自己寫的 |
 | 虛擬麵包板的圖（`sim/static/board.js`） | — | MIT（pi-like-os） | 樹莓派、麵包板和零件的圖都是 pi-like-os 自己用 SVG 畫的，沒有使用 Fritzing 或其他圖庫 |
 
 ## 建立 image 時下載的軟體

@@ -15,9 +15,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import * as z from "zod";
 import { PART_TYPES } from "../sim/static/board.js";
+import { lessonProgress, validLesson } from "../sim/static/lesson.js";
 import { Bridge } from "./bridge.mjs";
 import { pointName } from "./labels.mjs";
-import { EditHistory, WIRE_KINDS, applyOps, emptyCircuit, legName, partLabel, wireKind, withPins } from "./layout.mjs";
+import {
+  EditHistory, WIRE_KINDS, applyOps, emptyCircuit, legName, partLabel, physicalConflicts, wireKind, withPins,
+} from "./layout.mjs";
+import { addStep, buildLesson, lessonReport } from "./lesson.mjs";
 import {
   boardInfo, circuitReport, formatIssues, inventoryReport, liveIssues, newIssues, scenarioReport, wireColorName, wireUsage,
   wiringSteps,
@@ -68,6 +72,7 @@ const server = new McpServer(
       "這個 server 控制 pi-like-os 的虛擬麵包板（http://localhost:8080）。使用者會照虛擬麵包板接到真的麵包板，所以要照實物的規則接。",
       "流程：先呼叫 get_board_info 了解規則和材料包 → 杜邦線庫存沒設定就先問使用者再 set_wire_inventory → get_circuit 看板子上有沒有東西（有就先問使用者要保留還是清空）→ edit_circuit 一次接好 → check_circuit 帶入需求的每個情境驗證 → get_wiring_steps 給使用者照著接。",
       "位置一律用麵包板上印的編號（a10、top-:10），Pi 腳位用 pin11 或 GPIO17。回答使用者時也用這種寫法。",
+      "教學模式：使用者想自己接、想學、要一步一步帶的時候，接好並驗證答案電路後呼叫 start_lesson，之後一次只講一步，用 get_lesson 看進度和提示。",
     ].join("\n"),
   },
 );
@@ -117,10 +122,16 @@ const OP_SCHEMA = z.object({
   type: z.enum(Object.keys(PART_TYPES)).optional().describe("place：元件種類"),
   at: z.string().optional().describe("place／move：第 1 腳插的孔，例如 b3（用麵包板上印的編號）"),
   rotate: z.number().int().optional().describe("place／move：0、90、180、270（順時針），預設 0"),
-  ohms: z.number().optional().describe("place：resistor 的阻值（材料包：100、220、330、1000、10000、47000、100000、1000000）；pot 的阻值（1000、10000、100000）"),
+  ohms: z.number().optional().describe("place：resistor 的阻值（材料包：100、220、330、1000、10000、47000、100000、1000000；精密電阻另外有 470、2000、2200、3300、4700、20000 等，見 get_board_info）；pot 的阻值（1000、10000、100000）"),
+  precision: z.boolean().optional().describe("place：true＝精密電阻（藍色、誤差 1%，HC-SR04 的分壓用 1000 和 2000）"),
   color: z.string().optional().describe("place：LED 的顏色（red、green、yellow、blue）；wire：線色（red、black、yellow、green、blue、orange、white、purple，省略時 GND 黑、電源紅、其他自動選）"),
   common: z.enum(["cathode", "anode"]).optional().describe("place：RGB LED 是共陰極或共陽極，預設 cathode"),
   pos: z.number().min(0).max(1).optional().describe("place：可變電阻的旋鈕位置 0～1，預設 0.5"),
+  light: z.number().min(0).max(1).optional().describe("place：光敏電阻受到的光線 0～1（0＝全暗），預設 0.5"),
+  distance: z.number().optional().describe("place：HC-SR04 前方物體的距離（cm，2～450，超過 400＝沒有東西），預設 100"),
+  temp: z.number().optional().describe("place：DHT11 量到的溫度（0～50 °C），預設 25"),
+  hum: z.number().optional().describe("place：DHT11 量到的濕度（20～90 %），預設 60"),
+  kind: z.enum(["passive", "active"]).optional().describe("place：蜂鳴器是無源（passive，預設，要用 PWM）或有源（active）"),
   role: z.enum(["jumper"]).optional().describe("place：電阻當跳線用（只能是 100Ω，只用在公對公不夠時）"),
   from: z.string().optional().describe("wire：一端，例如 pin11、GPIO17、a3、top-:2"),
   to: z.string().optional().describe("wire：另一端"),
@@ -128,7 +139,7 @@ const OP_SCHEMA = z.object({
 
 server.registerTool("edit_circuit", {
   title: "修改電路（插元件、接線）",
-  description: "一次送多個動作修改虛擬麵包板上的電路。全部動作都正確才會套用（有一個錯就整批不套用，並說明哪一個錯、怎麼改），網頁會即時更新。會擋下實物接不出來的情況（腳沒落在孔上、一個孔插兩個東西、插在電阻本體蓋住的孔、材料包沒有的阻值）。改完會列出新出現的問題，接著要用 check_circuit 驗證需求。",
+  description: "一次送多個動作修改虛擬麵包板上的電路。全部動作都正確才會套用（有一個錯就整批不套用，並說明哪一個錯、怎麼改），網頁會即時更新。會擋下實物接不出來的情況（腳沒落在孔上、一個孔插兩個東西、插在電阻或七段顯示器本體蓋住的孔、材料包沒有的阻值）。改完會列出新出現的問題，接著要用 check_circuit 驗證需求。",
   inputSchema: {
     ops: z.array(OP_SCHEMA).min(1).max(200).describe("依序執行的動作"),
   },
@@ -202,11 +213,14 @@ const SCENARIO_SCHEMA = z.object({
     .describe('GPIO 編號 → 狀態，例如 {"17": "high", "5": "input_up"}。狀態：high、low、pwm:50（工作週期 %）、input、input_up、input_down。沒寫的腳用實際狀態'),
   pressed: z.array(z.string()).optional().describe("這個情境按下的按鈕 id"),
   pot: z.record(z.string(), z.number().min(0).max(1)).optional().describe("可變電阻 id → 旋鈕位置 0～1"),
+  motion: z.array(z.string()).optional().describe("這個情境偵測到有人的 HC-SR501 id"),
+  light: z.record(z.string(), z.number().min(0).max(1)).optional().describe("光敏電阻 id → 光線 0～1（0＝全暗）"),
+  distance: z.record(z.string(), z.number()).optional().describe("HC-SR04 id → 前方物體的距離（cm）"),
 });
 
 server.registerTool("check_circuit", {
   title: "模擬驗證電路",
-  description: "用真正的電路求解（節點電壓法）模擬目前的電路。可以一次給好幾個情境，例如「GPIO17 輸出 high、按下按鈕」和「沒按」，確認 LED 亮不亮、電流多少、輸入腳讀到 0 還是 1、MCP3008 讀到多少，以及危險／警告／提醒。不給情境時，用目前實際的腳位狀態（程式正在跑的話就是程式設定的狀態）。電路上有 MCP3008 時，SPI0 的腳自動當成 SPI 使用中。",
+  description: "用真正的電路求解（節點電壓法）模擬目前的電路。可以一次給好幾個情境，例如「GPIO17 輸出 high、按下按鈕」和「沒按」，確認 LED 亮不亮、七段顯示器顯示什麼、電流多少、輸入腳讀到 0 還是 1、MCP3008 讀到多少、蜂鳴器響不響、HC-SR04 和 DHT11 程式量不量得到，以及危險／警告／提醒。不給情境時，用目前實際的腳位狀態（程式正在跑的話就是程式設定的狀態）。電路上有 MCP3008 時，SPI0 的腳自動當成 SPI 使用中。",
   inputSchema: {
     scenarios: z.array(SCENARIO_SCHEMA).max(20).optional().describe("要模擬的情境；省略＝目前實際狀態"),
   },
@@ -228,6 +242,112 @@ server.registerTool("get_wiring_steps", {
 }, guard(async () => {
   const { circuit, pins } = await bridge.state();
   return reply(wiringSteps(circuit, pins, loadInventory()));
+}));
+
+// ------------------------------------------------------------------
+// 教學模式：答案電路存在課程裡，麵包板清空讓學生一步一步自己接
+// ------------------------------------------------------------------
+const STEP_SCHEMA = z.object({
+  id: z.string().describe("答案電路裡元件或線的 id（get_circuit、edit_circuit 的輸出裡有）"),
+  note: z.string().max(400).optional().describe("給學生看的說明：這一步為什麼這樣接（一兩句話，用使用者的語言）"),
+});
+
+server.registerTool("start_lesson", {
+  title: "開始教學模式",
+  description: "把麵包板上目前的電路（先用 edit_circuit 接好、用 check_circuit 驗證過的答案）變成一堂課，帶學生一步一步自己接。"
+    + "開始後網頁上的麵包板會清空，只顯示目前這一步（閃爍的元件或線）和步驟說明。學生可以在虛擬麵包板上照著放（接對了自動到下一步），"
+    + "或接在真的麵包板上再按「我在真的麵包板接好了」。學生接錯時，網頁有「提示」和「看答案」兩個按鈕。"
+    + "steps 依教學的順序排，每個元件和線剛好一步；每一步最好寫 note。使用者說想自己接、想學、要一步一步帶的時候用。",
+  inputSchema: {
+    title: z.string().max(60).describe("這堂課的名稱，例如「按鈕控制 LED」"),
+    steps: z.array(STEP_SCHEMA).max(200).optional()
+      .describe("步驟（依序）。建議先把 GND、電源接到電源軌，再一組一組接（例如電阻 → LED → GPIO 線 → GND 線）。省略時照接線步驟的順序、沒有說明"),
+  },
+}, guard(async ({ title, steps }) => {
+  const { circuit, pins, lesson: old } = await bridge.state();
+  if (validLesson(old)) {
+    const p = lessonProgress(old, circuit);
+    if (!p.finished) return refuse(`已經有一堂課在進行（${old.title}，第 ${p.current + 1}／${p.total} 步）。要換新的，先呼叫 end_lesson。`);
+  }
+  const problems = [
+    ...physicalConflicts(circuit).map((x) => `- ${x.text}`),
+    ...formatIssues(liveIssues(circuit, pins), ["danger"]),
+  ];
+  if (withPins(circuit).parts.some((p) => p.pins.some((pt) => !pt))) problems.push("- 有元件的腳沒插在孔上。");
+  if (problems.length) return refuse(["答案電路還有問題，先修好再開始教學：", ...problems].join("\n"));
+  const r = buildLesson(circuit, { title, steps });
+  if (r.errors) return refuse(["沒有開始教學：", ...list(r.errors)].join("\n"));
+
+  // 先清空麵包板再送課程，網頁才不會先把答案當成學生接好的
+  const empty = emptyCircuit();
+  await bridge.write(empty);
+  history.push(circuit, empty);
+  await bridge.writeLesson(r.lesson);
+  return reply([
+    `教學開始：「${r.lesson.title}」，共 ${r.lesson.steps.length} 步。網頁上的麵包板已經清空（答案存在課程裡），第 1 步正在閃。`,
+    "",
+    "帶學生的方法：",
+    "- 一次只講一步：要做什麼、為什麼。",
+    "- 學生說接好了：呼叫 get_lesson 看進度。在虛擬麵包板上接對了會自動到下一步；接在真的麵包板上的，請學生按網頁上的「我在真的麵包板接好了」，或由你呼叫 confirm_step。",
+    "- 學生接錯：先給 get_lesson 裡的「提示」，學生要答案再給「答案」。",
+    "- 全部接好後，請學生執行程式測試，再呼叫 end_lesson。",
+    "",
+    lessonReport(r.lesson, empty).text,
+  ].join("\n"));
+}));
+
+server.registerTool("get_lesson", {
+  title: "教學進度",
+  description: "讀取教學模式的進度：每一步接好了沒、目前這一步要做什麼和說明、學生放錯的東西，以及「提示」（先給學生這個）和「答案」（學生要求才給）。學生說接好了、卡住了、或問下一步時呼叫。",
+  annotations: { readOnlyHint: true },
+}, guard(async () => {
+  const { circuit, pins, lesson } = await bridge.state();
+  if (!validLesson(lesson)) return reply("現在沒有在教學。要開始：先用 edit_circuit 接好答案電路、check_circuit 驗證，再呼叫 start_lesson。");
+  const danger = formatIssues(liveIssues(circuit, pins), ["danger"]);
+  const { text } = lessonReport(lesson, circuit);
+  return reply(danger.length ? `${text}\n\n## 危險（先處理）\n${danger.join("\n")}` : text);
+}));
+
+server.registerTool("confirm_step", {
+  title: "學生在真的麵包板上接好了這一步",
+  description: "學生在真的麵包板上接好目前這一步、跟你說接好了的時候用：把這一步放到虛擬麵包板上（兩邊保持一樣），再回傳下一步。step 填目前的步驟編號，避免跳錯步。學生在虛擬麵包板上接的不用呼叫，網頁會自己判斷。",
+  inputSchema: {
+    step: z.number().int().min(1).describe("目前這一步的編號（從 1 開始，get_lesson 裡的「目前是第幾步」）"),
+  },
+}, guard(async ({ step }) => {
+  const { circuit, lesson } = await bridge.state();
+  if (!validLesson(lesson)) return refuse("現在沒有在教學。");
+  const p = lessonProgress(lesson, circuit);
+  if (p.finished) return refuse("全部步驟都接好了，不用再確認。");
+  if (step !== p.current + 1) {
+    return refuse(`目前是第 ${p.current + 1} 步，不是第 ${step} 步（可能有人在網頁上改過）。先用 get_lesson 看進度。`);
+  }
+  const next = addStep(lesson, circuit, p.current);
+  await bridge.write(next);
+  history.push(circuit, next);
+  return reply(`已經把第 ${step} 步放到虛擬麵包板上。\n\n${lessonReport(lesson, next).text}`);
+}));
+
+server.registerTool("end_lesson", {
+  title: "結束教學模式",
+  description: "結束教學模式。show_answer: true 會把完整的答案電路放回麵包板（蓋掉學生接的，可以用 undo 還原）；省略時保留學生接的電路。",
+  inputSchema: {
+    show_answer: z.boolean().optional().describe("把答案電路放回麵包板"),
+  },
+}, guard(async ({ show_answer }) => {
+  const { circuit, lesson } = await bridge.state();
+  if (!lesson) return reply("現在沒有在教學。");
+  const done = validLesson(lesson) ? lessonProgress(lesson, circuit) : null;
+  await bridge.writeLesson(null);
+  const lines = [`已結束教學「${lesson.title ?? ""}」${done ? `（接好了 ${done.doneCount}／${done.total} 步）` : ""}。`];
+  if (show_answer === true && validLesson(lesson)) {
+    await bridge.write(lesson.target);
+    history.push(circuit, lesson.target);
+    lines.push("答案電路已經放回麵包板（學生接的可以用 undo 還原）。");
+  } else {
+    lines.push("麵包板上保留學生接的電路。");
+  }
+  return reply(lines.join("\n"));
 }));
 
 // ------------------------------------------------------------------

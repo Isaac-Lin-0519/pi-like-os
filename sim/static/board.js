@@ -6,7 +6,8 @@
 // ==================================================================
 
 import {
-  BB_COLS, BB_ROWS, HEADER, LED_COLORS, MCP3008_PINS, RGB_CHANNELS, formatOhms, headerLabel, railHasHole,
+  BB_COLS, BB_ROWS, HEADER, LED_COLORS, MCP3008_PINS, RGB_CHANNELS, SEVENSEG_PINS, MODULE_PINS,
+  formatOhms, headerLabel, railHasHole, segName,
 } from "./circuit.js";
 import { t } from "./i18n.js";
 
@@ -116,6 +117,23 @@ export const PART_TYPES = {
       ? { dx: i, dy: 3, name: "leg.chip", args: { n: i + 1, name } }
       : { dx: 15 - i, dy: 0, name: "leg.chip", args: { n: i + 1, name } })),
   },
+  sevenseg: {
+    name: "part.sevenseg",
+    // 5161AS：小數點在右下；第 1～5 腳在下排（左到右），第 6～10 腳在上排（右到左），上下排相距 0.6 吋
+    pins: SEVENSEG_PINS.map((name, i) => {
+      const args = { n: i + 1, name: name === "COM" ? "COM" : segName(name) };
+      return i < 5 ? { dx: i, dy: 6, name: "leg.chip", args } : { dx: 9 - i, dy: 0, name: "leg.chip", args };
+    }),
+  },
+  ldr: {
+    name: "part.ldr",
+    pins: [{ dx: 0, dy: 0, name: "leg.n", args: { n: 1 } }, { dx: 1, dy: 0, name: "leg.n", args: { n: 2 } }],
+  },
+  // 模組：腳排成一列，由左到右的順序見 circuit.js 的 MODULE_PINS
+  ...Object.fromEntries(Object.entries(MODULE_PINS).map(([type, names]) => [type, {
+    name: `part.${type}`,
+    pins: names.map((name, i) => ({ dx: i, dy: 0, name: "leg.module", args: { name } })),
+  }])),
 };
 
 // 元件第 i 支腳的名稱（目前語言）
@@ -127,6 +145,8 @@ export function pinLabel(type, i) {
 // 常見材料包裡的電阻（色碼：100Ω 棕黑棕、220Ω 紅紅棕、330Ω 橙橙棕、1kΩ 棕黑紅、
 // 10kΩ 棕黑橙、47kΩ 黃紫橙、100kΩ 棕黑黃、1MΩ 棕黑綠）
 export const RESISTOR_VALUES = [100, 220, 330, 1000, 10000, 47000, 100000, 1000000];
+// 精密電阻（金屬膜、誤差 1%、藍色本體、五環色碼）
+export const PRECISION_VALUES = [100, 220, 330, 470, 1000, 2000, 2200, 3300, 4700, 10000, 20000, 47000, 100000, 1000000];
 export const POT_VALUES = [1000, 10000, 100000];
 export const WIRE_COLORS = {
   red: "#d7263d", black: "#222222", yellow: "#f2c014", green: "#1f9d55",
@@ -276,11 +296,13 @@ export function drawBreadboard() {
 
 // ---- 元件 ----
 
-function resistorBands(ohms) {
-  const COLORS = ["#000000", "#8b4513", "#e00000", "#ff8c00", "#ffd700", "#16a34a", "#2563eb", "#7c3aed", "#808080", "#ffffff"];
-  const exp = Math.floor(Math.log10(ohms)) - 1;
-  const digits = Math.round(ohms / 10 ** exp);
-  return [COLORS[Math.floor(digits / 10)], COLORS[digits % 10], COLORS[exp], "#c9a227"];
+const BAND_COLORS = ["#000000", "#8b4513", "#e00000", "#ff8c00", "#ffd700", "#16a34a", "#2563eb", "#7c3aed", "#808080", "#ffffff"];
+// 四環（一般電阻，誤差 5% 金色）；五環（精密電阻：三位有效數字、倍率、誤差 1% 棕色）
+function resistorBands(ohms, precision = false) {
+  const n = precision ? 3 : 2;
+  const exp = Math.floor(Math.log10(ohms)) - (n - 1);
+  const digits = String(Math.round(ohms / 10 ** exp)).padStart(n, "0");
+  return [...[...digits].map((d) => BAND_COLORS[d]), BAND_COLORS[exp], precision ? BAND_COLORS[1] : "#c9a227"];
 }
 
 export function drawPart(part, { selected = false, sim = null } = {}) {
@@ -293,6 +315,12 @@ export function drawPart(part, { selected = false, sim = null } = {}) {
   else if (part.type === "rgbled") body = drawRgbLed(part, sim);
   else if (part.type === "pot") body = drawPot(part);
   else if (part.type === "mcp3008") body = drawMcp3008(part);
+  else if (part.type === "sevenseg") body = drawSevenSeg(part, sim);
+  else if (part.type === "ldr") body = drawLdr(part);
+  else if (part.type === "hcsr04") body = drawHcsr04(part);
+  else if (part.type === "pir") body = drawPir(part, sim);
+  else if (part.type === "buzzer") body = drawBuzzer(part, sim);
+  else if (part.type === "dht11") body = drawDht11(part);
   let s = `<g class="part${selected ? " selected" : ""}" data-part="${esc(part.id)}">`;
   s += `<g transform="translate(${part.x},${part.y}) rotate(${(part.rot || 0) * 90})">${body}</g>`;
   // 沒插進孔的腳標成紅色
@@ -325,12 +353,16 @@ function drawLed(part, sim) {
 
 function drawResistor(part) {
   const L = 4 * P;
+  const bands = resistorBands(part.ohms, !!part.precision);
   let s = `<line x1="0" y1="0" x2="${L}" y2="0" stroke="#9aa0a6" stroke-width="2.4" stroke-linecap="round"/>`;
   s += `<circle cx="0" cy="0" r="3" fill="#9aa0a6"/><circle cx="${L}" cy="0" r="3" fill="#9aa0a6"/>`;
-  s += `<rect x="${L / 2 - 20}" y="-8" width="40" height="16" rx="7" fill="#e4c99b" stroke="#a68b5b" stroke-width="1"/>`;
-  resistorBands(part.ohms).forEach((c, i) => {
-    const x = L / 2 - 13 + i * 7 + (i === 3 ? 5 : 0);
-    s += `<rect x="${x}" y="-8" width="4" height="16" fill="${c}"/>`;
+  s += part.precision
+    ? `<rect x="${L / 2 - 22}" y="-8" width="44" height="16" rx="7" fill="#7fb6dc" stroke="#4a7fa6" stroke-width="1"/>`
+    : `<rect x="${L / 2 - 20}" y="-8" width="40" height="16" rx="7" fill="#e4c99b" stroke="#a68b5b" stroke-width="1"/>`;
+  bands.forEach((c, i) => {
+    const last = i === bands.length - 1;
+    const x = L / 2 - (part.precision ? 16 : 13) + i * (part.precision ? 6 : 7) + (last ? 5 : 0);
+    s += `<rect x="${x}" y="-8" width="${part.precision ? 3.5 : 4}" height="16" fill="${c}"/>`;
   });
   s += `<text x="${L / 2}" y="-13" font-size="10" text-anchor="middle" fill="var(--ink)">${formatOhms(part.ohms)}</text>`;
   return s;
@@ -421,6 +453,135 @@ function drawMcp3008(part) {
   return s;
 }
 
+// ---- 七段顯示器 5161AS（0.56 吋，19 × 12.7mm）----
+// 字的筆畫：每一段是一個斜體的長條；亮度來自模擬結果
+const SEG_SHAPES = {
+  A: [[-11, -27], [11, -27]], B: [[13, -24], [12, -3]], C: [[12, 3], [11, 24]], D: [[-13, 27], [9, 27]],
+  E: [[-14, 3], [-15, 24]], F: [[-13, -24], [-14, -3]], G: [[-12, 0], [10, 0]],
+};
+function drawSevenSeg(part, sim) {
+  const cx = 2 * P, cy = 3 * P;
+  let s = "";
+  for (let i = 0; i < 5; i++) {
+    s += `<rect x="${i * P - 2.5}" y="-3" width="5" height="10" fill="url(#metal)"/>`;
+    s += `<rect x="${i * P - 2.5}" y="${6 * P - 7}" width="5" height="10" fill="url(#metal)"/>`;
+  }
+  s += `<rect x="-12" y="4" width="${4 * P + 24}" height="${6 * P - 8}" rx="2" fill="#1d1d1f" stroke="#000" stroke-width="1"/>`;
+  s += `<rect x="-8" y="8" width="${4 * P + 16}" height="${6 * P - 16}" rx="2" fill="#2a2a2d"/>`;
+  const glow = (seg) => (sim?.[seg]?.on ? sim[seg].brightness : 0);
+  for (const [seg, [[x1, y1], [x2, y2]]] of Object.entries(SEG_SHAPES)) {
+    const b = glow(seg);
+    const line = `x1="${cx + x1 * 1.25}" y1="${cy + y1 * 1.4}" x2="${cx + x2 * 1.25}" y2="${cy + y2 * 1.4}"`;
+    if (b > 0.01) s += `<line ${line} stroke="#ff2a1f" stroke-width="12" stroke-linecap="round" opacity="${0.15 + 0.45 * b}" filter="url(#glow)"/>`;
+    s += `<line ${line} stroke="${b > 0.01 ? "#ff2a1f" : "#4a3a3a"}" stroke-opacity="${b > 0.01 ? 0.45 + 0.55 * b : 1}" stroke-width="6.5" stroke-linecap="round"/>`;
+  }
+  const dp = glow("DP");
+  if (dp > 0.01) s += `<circle cx="${cx + 27}" cy="${cy + 38}" r="8" fill="#ff2a1f" opacity="${0.2 + 0.4 * dp}" filter="url(#glow)"/>`;
+  s += `<circle cx="${cx + 27}" cy="${cy + 38}" r="4" fill="${dp > 0.01 ? "#ff2a1f" : "#4a3a3a"}"/>`;
+  // 第 1 腳的記號
+  s += `<text x="0" y="${6 * P - 12}" font-size="7" text-anchor="middle" fill="#9a9a9a">1</text>`;
+  return s;
+}
+
+// ---- 光敏電阻（5mm）：橘色的蛇形感光面 ----
+function drawLdr() {
+  const cx = P / 2, cy = -26;
+  let s = `<path d="M0 0 L0 -12 L${cx - 4} -16" stroke="#9aa0a6" stroke-width="2.2" fill="none" stroke-linecap="round"/>`;
+  s += `<path d="M${P} 0 L${P} -12 L${cx + 4} -16" stroke="#9aa0a6" stroke-width="2.2" fill="none" stroke-linecap="round"/>`;
+  s += `<circle cx="0" cy="0" r="3" fill="#9aa0a6"/><circle cx="${P}" cy="0" r="3" fill="#9aa0a6"/>`;
+  s += `<circle cx="${cx}" cy="${cy}" r="13" fill="#f2efe6" stroke="#b8b2a0" stroke-width="1.2"/>`;
+  s += `<path d="M${cx - 8} ${cy - 6} h16 v4 h-16 v4 h16 v4 h-16" stroke="#c2410c" stroke-width="2" fill="none"/>`;
+  return s;
+}
+
+// 模組共用：一排排針，第 i 支腳在 (i × P, 0)，往上接到電路板
+function modulePins(n, labels, y = -12) {
+  let s = "";
+  for (let i = 0; i < n; i++) {
+    s += `<rect x="${i * P - 2}" y="${y}" width="4" height="${-y + 2}" fill="url(#metal)"/>`;
+    s += `<rect x="${i * P - 4}" y="${y - 6}" width="8" height="6" fill="#111"/>`;
+    s += `<circle cx="${i * P}" cy="0" r="2.6" fill="#9aa0a6"/>`;
+  }
+  labels.forEach((name, i) => {
+    s += `<text x="${i * P}" y="${y - 10}" font-size="7" font-weight="700" text-anchor="middle" fill="#f5f5f5">${esc(name)}</text>`;
+  });
+  return s;
+}
+
+// ---- HC-SR04 超音波感測器（45 × 20mm，畫成 0.55 倍）：從背面看，腳由左到右 Gnd、Echo、Trig、Vcc ----
+function drawHcsr04() {
+  const w = 200, h = 88, x = 1.5 * P - w / 2, y = -18 - h;
+  let s = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="#1d5fa8" stroke="#123e70" stroke-width="1.2"/>`;
+  for (const ex of [x + 44, x + w - 44]) {
+    s += `<circle cx="${ex}" cy="${y + 40}" r="34" fill="url(#metal)" stroke="#6b7280" stroke-width="1.5"/>`;
+    s += `<circle cx="${ex}" cy="${y + 40}" r="25" fill="#2b2b2b"/>`;
+    for (let k = 0; k < 4; k++) s += `<circle cx="${ex}" cy="${y + 40}" r="${4 + k * 5}" fill="none" stroke="#3d3d3d" stroke-width="1.5"/>`;
+  }
+  s += `<rect x="${1.5 * P - 13}" y="${y + 8}" width="26" height="14" rx="2" fill="url(#metal)"/>`;
+  s += `<text x="${1.5 * P}" y="${y + 76}" font-size="9" font-weight="700" text-anchor="middle" fill="#e6eefc">HC-SR04</text>`;
+  s += `<rect x="-8" y="-18" width="${3 * P + 16}" height="8" fill="#1d5fa8"/>`;
+  s += modulePins(4, MODULE_PINS.hcsr04, -10);
+  return s;
+}
+
+// ---- HC-SR501 人體感測器：白色的菲涅耳透鏡罩；偵測到人時畫出紅外線的波紋 ----
+function drawPir(part, sim) {
+  const cx = P, cy = -62, w = 116;
+  let s = `<rect x="${cx - w / 2}" y="${cy - 46}" width="${w}" height="92" rx="5" fill="#1a7f4b" stroke="#0f5132" stroke-width="1.2"/>`;
+  s += `<circle cx="${cx}" cy="${cy}" r="38" fill="#f5f5f0" stroke="#c9c6bb" stroke-width="1.5"/>`;
+  for (let k = 0; k < 3; k++) s += `<circle cx="${cx}" cy="${cy}" r="${10 + k * 10}" fill="none" stroke="#dedbd0" stroke-width="1"/>`;
+  s += `<path d="M${cx - 38} ${cy} H${cx + 38} M${cx} ${cy - 38} V${cy + 38}" stroke="#e6e3d8" stroke-width="1"/>`;
+  if (sim?.motion) {
+    for (let k = 0; k < 3; k++) {
+      s += `<path d="M${cx + 46 + k * 9} ${cy - 18 - k * 6} Q${cx + 58 + k * 9} ${cy} ${cx + 46 + k * 9} ${cy + 18 + k * 6}" stroke="#ef4444" stroke-width="2.5" fill="none" opacity="${0.9 - k * 0.25}"/>`;
+    }
+    s += `<circle cx="${cx}" cy="${cy}" r="42" fill="none" stroke="#ef4444" stroke-width="3" opacity=".8"/>`;
+  }
+  s += `<rect x="-8" y="-18" width="${2 * P + 16}" height="8" fill="#1a7f4b"/>`;
+  s += modulePins(3, MODULE_PINS.pir, -10);
+  return s;
+}
+
+// ---- 蜂鳴器模組（低電位觸發）：藍色電路板、黑色蜂鳴器；響的時候畫出聲波 ----
+function drawBuzzer(part, sim) {
+  const cx = P, cy = -48;
+  let s = `<rect x="${cx - 44}" y="${cy - 32}" width="88" height="${-cy + 22}" rx="4" fill="#1d5fa8" stroke="#123e70" stroke-width="1.2"/>`;
+  s += `<circle cx="${cx}" cy="${cy - 6}" r="19" fill="#1b1b1b" stroke="#000" stroke-width="1.2"/>`;
+  s += `<circle cx="${cx}" cy="${cy - 6}" r="4" fill="#3a3a3a"/>`;
+  s += `<text x="${cx + 33}" y="${cy - 22}" font-size="6" text-anchor="middle" fill="#e6eefc">${part.kind === "active" ? "ACT" : "PAS"}</text>`;
+  if (sim?.sounding) {
+    for (let k = 0; k < 3; k++) {
+      const r = 25 + k * 8;
+      s += `<path d="M${cx - r * 0.7} ${cy - 6 - r * 0.7} A${r} ${r} 0 0 1 ${cx + r * 0.7} ${cy - 6 - r * 0.7}" stroke="#f59e0b" stroke-width="2.5" fill="none" opacity="${0.9 - k * 0.25}"/>`;
+    }
+  }
+  s += modulePins(3, MODULE_PINS.buzzer, -10);
+  return s;
+}
+
+// ---- Grove DHT11 溫溼度感測器：Grove 線（黃 SIG、白 NC、紅 VCC、黑 GND）接到麵包板 ----
+function drawDht11() {
+  const colors = ["#f2c014", "#e9e9e9", "#d7263d", "#222222"];
+  const cx = 1.5 * P, top = -112;
+  let s = "";
+  colors.forEach((c, i) => {
+    s += `<path d="M${i * P} 0 L${i * P} -14 Q${i * P} -26 ${cx - 9 + i * 6} -34 L${cx - 9 + i * 6} ${top + 76}" stroke="${c}" stroke-width="4" fill="none"/>`;
+    s += `<rect x="${i * P - 3}" y="-12" width="6" height="12" fill="#111"/>`;
+    s += `<circle cx="${i * P}" cy="0" r="2.6" fill="#9aa0a6"/>`;
+  });
+  s += `<rect x="${cx - 40}" y="${top}" width="80" height="80" rx="4" fill="#1d5fa8" stroke="#123e70" stroke-width="1.2"/>`;
+  s += `<rect x="${cx - 20}" y="${top + 6}" width="40" height="44" rx="3" fill="#4aa3df" stroke="#2c7bb6" stroke-width="1"/>`;
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) {
+    s += `<rect x="${cx - 14 + c * 8}" y="${top + 12 + r * 9}" width="4" height="5" rx="1" fill="#1f5f8f"/>`;
+  }
+  s += `<rect x="${cx - 14}" y="${top + 60}" width="28" height="12" rx="1" fill="#f5f5f5" stroke="#bbb"/>`;
+  s += `<text x="${cx}" y="${top + 58}" font-size="7" text-anchor="middle" fill="#e6eefc">DHT11</text>`;
+  ["SIG", "NC", "VCC", "GND"].forEach((name, i) => {
+    s += `<text x="${i * P}" y="10" font-size="6.5" font-weight="700" text-anchor="middle" fill="var(--ink)">${name}</text>`;
+  });
+  return s;
+}
+
 export function wirePath(a, b) {
   // 杜邦線稍微下垂的曲線
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
@@ -453,6 +614,12 @@ export function partIcon(type, opts = {}) {
   else if (type === "rgbled") { body = drawRgbLed(part, null); vb = "-10 -58 80 76"; }
   else if (type === "pot") { body = drawPot({ ohms: 10000, pos: 0.5, ...part }); vb = "-12 -58 104 64"; }
   else if (type === "mcp3008") { body = drawMcp3008(part); vb = "-16 -4 172 68"; }
+  else if (type === "sevenseg") { body = drawSevenSeg(part, null); vb = "-16 -6 112 132"; }
+  else if (type === "ldr") { body = drawLdr(part); vb = "-12 -44 44 50"; }
+  else if (type === "hcsr04") { body = drawHcsr04(part); vb = "-74 -110 208 114"; }
+  else if (type === "pir") { body = drawPir(part, null); vb = "-42 -112 124 116"; }
+  else if (type === "buzzer") { body = drawBuzzer(part, null); vb = "-28 -82 96 86"; }
+  else if (type === "dht11") { body = drawDht11(part); vb = "-14 -116 88 130"; }
   else { body = drawButton(part); vb = "-10 -4 60 68"; }
   return `<svg viewBox="${vb}" aria-hidden="true">${drawDefs()}${body}</svg>`;
 }

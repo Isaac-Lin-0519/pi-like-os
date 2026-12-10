@@ -3,11 +3,15 @@
 // 求解器用 sim/static/circuit.js 的 simulate()，跟網頁算出來的一樣。
 // ==================================================================
 
-import { HEADER, MCP3008_PINS, RGB_CHANNELS, colorName, formatCurrent, formatOhms, headerLabel, simulate } from "../sim/static/circuit.js";
-import { POINTS, POT_VALUES, RESISTOR_VALUES, pinsToPoints } from "../sim/static/board.js";
+import {
+  DHT_RANGE, HEADER, MCP3008_PINS, RGB_CHANNELS, SONAR_MAX_CM, SONAR_MIN_CM, colorName, formatCurrent, formatOhms,
+  headerLabel, segName, simulate,
+} from "../sim/static/circuit.js";
+import { POINTS, POT_VALUES, PRECISION_VALUES, RESISTOR_VALUES, pinsToPoints } from "../sim/static/board.js";
 import { RAIL_NAMES, isHeader, pointCol, pointName, pointText, powerPins } from "./labels.mjs";
 import {
-  JUMPER_OHMS, KIT_LED_COLORS, WIRE_KINDS, legName, originFor, partLabel, physicalConflicts, wireKind, withPins,
+  BUZZER_KINDS, JUMPER_OHMS, KIT_LED_COLORS, TYPE_NAMES, WIRE_KINDS, legName, originFor, partLabel, physicalConflicts,
+  wireKind, withPins,
 } from "./layout.mjs";
 
 const LEVEL_NAMES = { danger: "危險", warn: "警告", info: "提醒", ok: "正常" };
@@ -64,7 +68,8 @@ function parseGpioState(text) {
   return null;
 }
 
-// 情境：{ name?, gpio?: { "17": "high" }, pressed?: ["btn1"], pot?: { pot1: 0.3 } }
+// 情境：{ name?, gpio?: { "17": "high" }, pressed?: ["btn1"], pot?: { pot1: 0.3 },
+//         motion?: ["pir1"], light?: { ldr1: 0.8 }, distance?: { us1: 30 } }
 export function prepareScenario(circuit, live, scenario = {}) {
   const errors = [];
   const pins = basePins(circuit, live);
@@ -91,6 +96,23 @@ export function prepareScenario(circuit, live, scenario = {}) {
     p.pos = pos;
     notes.push(`${id} 轉到 ${pos}`);
   }
+  for (const id of scenario.motion || []) {
+    const p = parts.find((x) => x.id === id);
+    if (!p || p.type !== "pir") { errors.push(`motion 裡的「${id}」不是 HC-SR501 人體感測器。`); continue; }
+    p.motion = true;
+    notes.push(`${id} 偵測到有人`);
+  }
+  const setValue = (key, type, lo, hi, what, note) => {
+    for (const [id, v] of Object.entries(scenario[key] || {})) {
+      const p = parts.find((x) => x.id === id);
+      if (!p || p.type !== type) { errors.push(`${key} 裡的「${id}」不是${/^[A-Za-z]/.test(TYPE_NAMES[type]) ? " " : ""}${TYPE_NAMES[type]}。`); continue; }
+      if (typeof v !== "number" || !(v >= lo && v <= hi)) { errors.push(`${id} 的${what}要在 ${lo}～${hi} 之間。`); continue; }
+      p[key] = v;
+      notes.push(note(id, v));
+    }
+  };
+  setValue("light", "ldr", 0, 1, "光線", (id, v) => `${id} 光線 ${v}`);
+  setValue("distance", "hcsr04", SONAR_MIN_CM, SONAR_MAX_CM + 50, "距離（cm）", (id, v) => `${id} 前方 ${v} cm`);
   return { errors, pins, circuit: { ...circuit, parts }, notes };
 }
 
@@ -112,7 +134,7 @@ export function scenarioReport(circuit, live, scenario = {}, title = "目前的�
   if (prep.notes.length) lines.push(`設定：${prep.notes.join("、")}（沒指定的腳用實際狀態）`);
 
   const partById = new Map(prep.circuit.parts.map((p) => [p.id, p]));
-  const ledLines = Object.values(s.leds).map((r) => {
+  const ledLines = Object.values(s.leds).filter((r) => partById.get(r.id.split(":")[0])?.type !== "sevenseg").map((r) => {
     const [pid, ch] = r.id.split(":");
     const p = partById.get(pid);
     const name = ch ? `${pid} ${colorName(RGB_CHANNELS.find((c) => c.key === ch).color)}` : partLabel(p);
@@ -121,6 +143,29 @@ export function scenarioReport(circuit, live, scenario = {}, title = "目前的�
       : `- ${name}：不亮`;
   });
   if (ledLines.length) lines.push("LED：", ...ledLines);
+  const segLines = Object.entries(s.segs).map(([id, r]) => (r.lit.length
+    ? `- ${id}：顯示「${r.char === null ? "認不出來的字" : r.char.trim() || "（只有小數點）"}」，亮的段 ${r.lit.map(segName).join("、")}`
+    : `- ${id}：不亮`));
+  if (segLines.length) lines.push("七段顯示器：", ...segLines);
+
+  const gpioName = (g) => `GPIO${g}`;
+  const moduleLines = [];
+  for (const r of s.sensors.sonar) {
+    moduleLines.push(`- ${r.id}（HC-SR04）：${r.distance > SONAR_MAX_CM ? "前方沒有東西" : `前方 ${r.distance} cm`} → Echo 高電位 ${r.echoUs} µs；`
+      + `Trig ${r.trig.map(gpioName).join("、") || "沒接 GPIO"}、Echo ${r.echo.map(gpioName).join("、") || "沒接到能讀到高電位的 GPIO"}`
+      + `（${r.ok ? "程式量得到距離" : "程式量不到"}）`);
+  }
+  for (const p of prep.circuit.parts) {
+    const m = s.modules[p.id];
+    if (!m) continue;
+    if (p.type === "pir") moduleLines.push(`- ${p.id}（HC-SR501）：${!m.powered ? "沒有電（VCC 要 5V）" : m.motion ? "偵測到有人，OUT 3.3V" : "沒有人，OUT 0V"}`);
+    if (p.type === "buzzer") moduleLines.push(`- ${p.id}（蜂鳴器，${BUZZER_KINDS[m.kind]}）：${m.sounding ? `響（約 ${Math.round(m.hz)} Hz）` : "安靜"}`);
+  }
+  for (const r of s.sensors.dht) {
+    moduleLines.push(`- ${r.id}（DHT11）：SIG ${r.gpio.map(gpioName).join("、") || "沒接 GPIO"}，${r.temp}°C、${r.hum}%`
+      + `（${r.ok ? "程式讀得到" : "程式讀不到"}）`);
+  }
+  if (moduleLines.length) lines.push("模組：", ...moduleLines);
 
   const gpioLines = [];
   for (const r of Object.values(s.gpio)) {
@@ -282,13 +327,29 @@ export function circuitReport(circuit, live, inventory) {
 // 接線步驟（get_wiring_steps）：給人照著接到真的麵包板
 // ------------------------------------------------------------------
 const NOTCH = ["左", "上", "右", "下"];
+const SEG_PIN1 = ["左下", "左上", "右上", "右下"];     // 七段顯示器第 1 腳所在的角（依 rotate）
+const SEG_DP = ["右下", "左下", "左上", "右上"];       // 小數點所在的角
 
 function partStep(p) {
   const at = (i) => (p.pins[i] ? pointName(p.pins[i]) : "（沒插在孔上）");
   switch (p.type) {
     case "resistor":
       if (p.role === "jumper") return `${formatOhms(p.ohms)} 電阻（當跳線用，不是限流電阻）${p.id}：一腳插 ${at(0)}，另一腳插 ${at(1)}`;
+      if (p.precision) return `${formatOhms(p.ohms)} 精密電阻（藍色、五環）${p.id}：一腳插 ${at(0)}，另一腳插 ${at(1)}（電阻不分方向）`;
       return `${formatOhms(p.ohms)} 電阻 ${p.id}：一腳插 ${at(0)}，另一腳插 ${at(1)}（電阻不分方向）`;
+    case "sevenseg":
+      return `七段顯示器 ${p.id}（5161AS 共陰極）：小數點在${SEG_DP[p.rot || 0]}、第 1 腳在${SEG_PIN1[p.rot || 0]}，跨過中間的溝槽。`
+        + `第 1 腳（e）插 ${at(0)}、第 5 腳（dp）插 ${at(4)}、第 6 腳（b）插 ${at(5)}、第 10 腳（g）插 ${at(9)}`;
+    case "ldr":
+      return `光敏電阻 ${p.id}：一腳插 ${at(0)}，另一腳插 ${at(1)}（不分方向）`;
+    case "hcsr04":
+    case "pir":
+    case "buzzer": {
+      const note = p.type === "buzzer" ? `（${BUZZER_KINDS[p.kind] || BUZZER_KINDS.passive}、低電位觸發）` : "";
+      return `${TYPE_NAMES[p.type]} ${p.id}${note}：${p.pins.map((pt, i) => `${legName(p, i)} 插 ${at(i)}`).join("、")}（對照模組上印的腳位名稱）`;
+    }
+    case "dht11":
+      return `DHT11 溫溼度感測器 ${p.id}（Grove 線）：黃線 SIG 插 ${at(0)}、白線 NC 插 ${at(1)}（不用接）、紅線 VCC 插 ${at(2)}、黑線 GND 插 ${at(3)}`;
     case "led":
       return `${colorName(p.color)}色 LED ${p.id}：長腳（＋）插 ${at(0)}，短腳（−）插 ${at(1)}`;
     case "rgbled":
@@ -322,6 +383,15 @@ function wireGroup(w) {
   return 2;                                                      // 麵包板上
 }
 
+// 接線的順序（接線步驟、教學模式沒指定步驟時都用這個）：元件由左到右 → GND 和電源 → GPIO 訊號線 → 麵包板上的連線
+export function wiringOrder(circuit) {
+  const c = withPins(circuit);
+  const parts = [...c.parts].sort((a, b) => Math.min(...a.pins.map(pointCol)) - Math.min(...b.pins.map(pointCol)));
+  const wires = [...c.wires].sort((a, b) => wireGroup(a) - wireGroup(b)
+    || Math.min(pointCol(a.a), pointCol(a.b), 99) - Math.min(pointCol(b.a), pointCol(b.b), 99));
+  return { parts, wires };
+}
+
 export function wiringSteps(circuit, live, inventory) {
   const c = withPins(circuit);
   const lines = ["# 接線步驟", "",
@@ -339,11 +409,14 @@ export function wiringSteps(circuit, live, inventory) {
   const counts = new Map();
   for (const p of c.parts) {
     const key = p.role === "jumper" ? `${formatOhms(p.ohms)} 電阻（當跳線用）`
-      : p.type === "resistor" ? `${formatOhms(p.ohms)} 電阻`
+      : p.type === "resistor" ? `${formatOhms(p.ohms)} ${p.precision ? "精密電阻" : "電阻"}`
       : p.type === "led" ? `${colorName(p.color)}色 LED`
       : p.type === "rgbled" ? `RGB LED（${p.common === "anode" ? "共陽極" : "共陰極"}）`
       : p.type === "pot" ? `${formatOhms(p.ohms || 10000)} 可變電阻`
-      : p.type === "button" ? "按鈕" : "MCP3008";
+      : p.type === "sevenseg" ? "七段顯示器 5161AS（共陰極）"
+      : p.type === "buzzer" ? `蜂鳴器模組（${BUZZER_KINDS[p.kind] || BUZZER_KINDS.passive}）`
+      : p.type === "dht11" ? "DHT11 溫溼度感測器（Grove）"
+      : TYPE_NAMES[p.type] || p.type;
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   lines.push("## 材料");
@@ -352,14 +425,12 @@ export function wiringSteps(circuit, live, inventory) {
 
   // 步驟
   let step = 0;
-  const parts = [...c.parts].sort((a, b) => Math.min(...a.pins.map(pointCol)) - Math.min(...b.pins.map(pointCol)));
+  const { parts, wires: sorted } = wiringOrder(circuit);
   if (parts.length) {
     lines.push("## 一、插元件（由左到右）");
     for (const p of parts) lines.push(`${++step}. ${partStep(p)}`);
     lines.push("");
   }
-  const sorted = [...c.wires].sort((a, b) => wireGroup(a) - wireGroup(b)
-    || Math.min(pointCol(a.a), pointCol(a.b), 99) - Math.min(pointCol(b.a), pointCol(b.b), 99));
   const titles = ["## 二、接 GND 和電源", "## 三、接 GPIO 訊號線", "## 四、麵包板上的連線"];
   for (let g = 0; g < 3; g++) {
     const ws = sorted.filter((w) => wireGroup(w) === g);
@@ -410,17 +481,27 @@ ${header.join("\n")}
 ## 元件（at＝第 1 腳插的孔；rotate＝0、90、180、270，順時針）
 材料包只有這些（使用者手上就是這些，不用問）：
 - resistor（電阻）：ohms ${RESISTOR_VALUES.join("、")}。不分方向。例：at b3 → ${example("resistor", "b3")}
+  - 精密電阻（藍色、誤差 1%）：加 precision: true，ohms ${PRECISION_VALUES.join("、")}。HC-SR04 的分壓用 1000 和 2000。
 - led（LED）：color ${KIT_LED_COLORS.join("、")}。第 1 腳是長腳（＋）。例：at e7 → ${example("led", "e7")}
 - rgbled（RGB LED）：common cathode（共陰極，預設）或 anode。例：at f20 → ${example("rgbled", "f20")}
 - button（按鈕）：要跨過中間溝槽，at 放在 e 列。第 1、2 腳永遠相通，第 3、4 腳永遠相通，按下時兩組相通。例：at e40 → ${example("button", "e40")}
 - pot（可變電阻）：ohms ${POT_VALUES.join("、")}，pos 0～1（旋鈕位置）。例：at e45 → ${example("pot", "e45")}
 - mcp3008（MCP3008）：rotate 0 時缺口朝左，要跨過中間溝槽，at 放在 f 列。例：at f31 → ${example("mcp3008", "f31")}
+- sevenseg（七段顯示器 5161AS，共陰極）：at＝第 1 腳（e 段，左下角）。兩排腳要跨過中間溝槽：at 放在 f 列時，上排在 b 列；兩排中間的孔被本體蓋住。上排左到右 g、f、COM、a、b；下排左到右 e、d、COM、c、dp。COM 接 GND，每一段各串一個電阻接 GPIO。例：at f10 → ${example("sevenseg", "f10")}
+- ldr（光敏電阻）：不分方向，light 0～1（0＝全暗約 1MΩ，越亮電阻越小）。要量光線：和一個固定電阻分壓，中間接 MCP3008 的 CH 腳。例：at e20 → ${example("ldr", "e20")}
+- hcsr04（HC-SR04 超音波感測器）：4 支腳一排，第 1 腳起依序 Gnd、Echo、Trig、Vcc。distance＝前方物體的距離（cm，${SONAR_MIN_CM}～${SONAR_MAX_CM + 50}，超過 ${SONAR_MAX_CM}＝沒有東西）。Vcc 一定接 5V；Echo 輸出 5V，一定要用精密電阻分壓：Echo → 1kΩ → GPIO、GPIO → 2kΩ → GND。例：at a30 → ${example("hcsr04", "a30")}
+- pir（HC-SR501 人體感測器）：3 支腳一排，依序 VCC、OUT、GND。VCC 接 5V；OUT 輸出 3.3V，直接接 GPIO（程式用 MotionSensor）。例：at a44 → ${example("pir", "a44")}
+- buzzer（蜂鳴器模組，低電位觸發）：3 支腳一排，依序 VCC、I/O、GND。kind passive（無源，預設，要用 PWM 才會響）或 active（有源）。VCC 接 3.3V（接 5V 時 GPIO 關不掉，會一直響）。例：at j50 → ${example("buzzer", "j50")}
+- dht11（DHT11 溫溼度感測器，Grove）：4 條線依序 SIG（黃）、NC（白，不用接）、VCC（紅）、GND（黑）。temp ${DHT_RANGE.temp.join("～")}°C、hum ${DHT_RANGE.hum.join("～")}%。VCC 接 3.3V（模組上的上拉電阻接到 VCC，接 5V 會讓 GPIO 變成 5V）。例：at j56 → ${example("dht11", "j56")}
+- 模組（hcsr04、pir、buzzer、dht11）在網頁上畫在腳的上方，建議插在 a 列或 j 列靠邊的位置；電源和訊號用杜邦線從同一行的其他孔接出去。
 
 ## 選腳規則
 - MCP3008 一定接 SPI0：CLK→pin23（GPIO11）、DOUT→pin21（GPIO9 MISO）、DIN→pin19（GPIO10 MOSI）、CS/SHDN→pin24（GPIO8 CE0）；VDD、VREF→3V3；AGND、DGND→GND。
-- LED、按鈕用一般 GPIO。避開 GPIO0、1（ID EEPROM）和 GPIO14、15（序列埠）；GPIO2、3 有內建 1.8kΩ 上拉，盡量不用；用了 MCP3008 時，GPIO7～11 不要接別的東西。
+- LED、按鈕用一般 GPIO。避開 GPIO0、1（ID EEPROM）和 GPIO14、15（序列埠，課堂的七段顯示器除外）；GPIO2、3 有內建 1.8kΩ 上拉，盡量不用；用了 MCP3008 時，GPIO7～11 不要接別的東西。
 - LED 一定要串電阻（課堂用 1kΩ）。
 - 課堂慣例（需求沒指定時照這個）：LED 紅 GPIO17（pin11）、綠 GPIO27（pin13）、黃 GPIO22（pin15），各串 1kΩ；按鈕 A／B／C＝GPIO5／6／13（pin29／31／33）→ 1kΩ → 按鈕 → GND；MCP3008 的 CS 接 CE0（pin24）；可變電阻的中間腳接 CH0。
+- 課堂慣例（模組）：DHT11 的 SIG 接 GPIO4（pin7）、VCC 接 3.3V，程式用 adafruit_dht.DHT11(board.D4)；蜂鳴器的 I/O 接 GPIO18（pin12）、VCC 接 3.3V，程式用 PWMOutputDevice(18, active_high=False, initial_value=0, frequency=2000)；HC-SR04 的 Trig 接 GPIO24（pin18）、Echo 經 1kΩ／2kΩ 分壓接 GPIO25（pin22）、Vcc 接 5V。
+- 課堂慣例（七段顯示器）：十位數 a～g 接 GPIO5、6、7、12、13、14、15，個位數 a～g 接 GPIO16、18、19、20、21、23、26（程式用 LEDCharDisplay，參數依 a、b、c、d、e、f、g 的順序），COM 接 GND，每一段串一個電阻。
 
 ## 排版規則（照課堂範例，讓人好照著接）
 - GND 只從 Pi 拉一條到上方 − 軌（例如 pin6 → top-:2）；要用 3V3 時，也只拉一條到上方 + 軌（pin1 → top+:1）。其他元件就近接電源軌。
@@ -438,8 +519,16 @@ ${header.join("\n")}
 1. 杜邦線庫存沒設定時，先問使用者，再呼叫 set_wire_inventory。
 2. 板子上已經有電路時（get_circuit），先問使用者要保留還是清空。
 3. 用 edit_circuit 一次送多個動作接好。
-4. 用 check_circuit 帶入需求的每一種情境（例如按鈕按下和沒按、LED 該亮時 GPIO 輸出 high），確認沒有「危險」和「警告」，結果也符合需求。
+4. 用 check_circuit 帶入需求的每一種情境（例如按鈕按下和沒按、LED 該亮時 GPIO 輸出 high、人體感測器有人和沒人、不同的距離或光線），確認沒有「危險」和「警告」，結果也符合需求。
 5. 用 get_wiring_steps 產生接線步驟給使用者。也告訴使用者程式要用哪幾支 GPIO。
+
+## 教學模式（使用者想自己接、想學、要一步一步帶的時候）
+1. 照上面的工作流程 1～4 接好答案電路，並用 check_circuit 驗證。
+2. 呼叫 start_lesson：steps 依教學的順序排，每個元件和線剛好一步。建議先把 GND、電源從 Pi 接到電源軌，再一組一組接（例如電阻 → LED → GPIO 線 → GND 線）。每一步寫一兩句 note，說明為什麼這樣接。
+3. 開始後麵包板會清空，網頁只顯示目前這一步（閃爍）。一次只跟學生講一步。
+4. 學生說接好了：呼叫 get_lesson。在虛擬麵包板上接對了會自動到下一步；在真的麵包板上接的，請學生按網頁上的「我在真的麵包板接好了」，或由你呼叫 confirm_step。
+5. 學生接錯：先給 get_lesson 裡的「提示」，學生要答案再給「答案」。
+6. 全部接好後，請學生執行程式測試，再呼叫 end_lesson。
 
 ## 目前的杜邦線庫存
 ${inv}`;

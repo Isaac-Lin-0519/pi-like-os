@@ -241,7 +241,7 @@ const tests = {
   "程式裡用到的每個 key 都有翻譯"() {
     const keys = new Set(dictKeys("zh"));
     const used = new Set();
-    for (const f of ["app.js", "board.js", "circuit.js"]) {
+    for (const f of ["app.js", "board.js", "circuit.js", "lesson.js"]) {
       const src = readFileSync(new URL(`../static/${f}`, import.meta.url), "utf8");
       for (const m of src.matchAll(/\bt\("([\w.]+)"/g)) used.add(m[1]);
       for (const m of src.matchAll(/name: "((?:leg|part)\.[\w.]+)"/g)) used.add(m[1]);
@@ -278,7 +278,206 @@ const tests = {
       for (const s of cases) for (const i of s.issues) assert.doesNotMatch(i.text, /[\u4e00-\u9fff]/, i.text);
     } finally { setLang("zh"); }
   },
+
+  // ---- 七段顯示器 ----
+  "七段顯示器：b、c 段經過 220Ω 亮 → 顯示 1"() {
+    const s = simulate(segCircuit(), { 5: outHigh, 6: outHigh });
+    assert.equal(s.segs.seg.char, "1");
+    assert.deepEqual(s.segs.seg.lit, ["B", "C"]);
+    assert.ok(s.leds["seg:B"].on && !s.leds["seg:A"].on);
+    const hints = s.issues.filter((i) => i.part === "seg");
+    assert.equal(hints.length, 1, JSON.stringify(hints));
+    assert.equal(hints[0].level, "ok");
+    assert.match(hints[0].text, /顯示「1」/);
+  },
+  "七段顯示器：沒接電阻只跳一則警告"() {
+    const s = simulate(segCircuit({ resistors: false }), { 5: outHigh, 6: outHigh });
+    const danger = s.issues.filter((i) => i.part === "seg" && i.level === "danger");
+    assert.equal(danger.length, 1);
+    assert.match(danger[0].text, /b、c 段沒有接限流電阻/);
+  },
+  "七段顯示器：沒跨在溝上"() {
+    const s = simulate(segCircuit({ top: "b", bottom: "d" }), { 5: outHigh, 6: outHigh });
+    assert.match(s.issues.find((i) => i.part === "seg").text, /跨在麵包板中間的溝上/);
+  },
+  "七段顯示器：COM 沒接 GND → 提示接法"() {
+    const c = segCircuit();
+    c.wires = c.wires.filter((w) => w.id !== "com");
+    const s = simulate(c, { 5: outHigh, 6: outHigh });
+    assert.match(s.issues.find((i) => i.part === "seg").text, /共陰極/);
+  },
+
+  // ---- 光敏電阻 ----
+  "光敏電阻：越亮電阻越小，分壓越高"() {
+    const volts = [0, 0.4, 1].map((light) => {
+      const c = {
+        wires: [wire("v", "hdr:1", "bb:a10"), wire("g", "hdr:6", "bb:a20")],
+        parts: [
+          { id: "ldr", type: "ldr", light, pins: ["bb:b10", "bb:b15"] },
+          { id: "r", type: "resistor", ohms: 10000, pins: ["bb:c15", "bb:c20"] },
+        ],
+      };
+      const s = simulate(c, {});
+      return s.voltageOf("bb:b15");
+    });
+    assert.ok(volts[0] < 0.1 && volts[1] > volts[0] && volts[2] > 3, volts.join(" "));
+  },
+
+  // ---- HC-SR04 ----
+  "HC-SR04：Echo 經過 1k／2k 分壓 → 接好了"() {
+    const s = simulate(sonarCircuit(), sonarPins);
+    const sonar = s.sensors.sonar[0];
+    assert.ok(sonar.ok);
+    assert.deepEqual(sonar.trig, [24]);
+    assert.deepEqual(sonar.echo, [25]);
+    assert.equal(sonar.echoUs, Math.round(2 * 50 / 34300 * 1e6));
+    assert.equal(s.gpio[25].level, 0);
+    assert.ok(!s.gpio[25].floating);
+    assert.match(s.issues.find((i) => i.part === "us").text, /HC-SR04 接好了.*回波時 3\.[23]V.*50 cm/);
+  },
+  "HC-SR04：Echo 直接接 GPIO → 危險"() {
+    const s = simulate(sonarCircuit({ divider: false }), sonarPins);
+    const hint = s.issues.find((i) => i.part === "us" && i.level === "danger");
+    assert.match(hint.text, /GPIO25（腳位 22）會到 5\.0V/);
+  },
+  "HC-SR04：Vcc 接 3.3V → 不會動作"() {
+    const s = simulate(sonarCircuit({ vcc: "hdr:1" }), sonarPins);
+    assert.ok(!s.sensors.sonar[0].ok);
+    assert.match(s.issues.find((i) => i.part === "us").text, /只有 3\.3V/);
+  },
+  "HC-SR04：超過 4 公尺 → 沒有回波（38ms）"() {
+    const c = sonarCircuit();
+    c.parts.find((p) => p.id === "us").distance = 450;
+    assert.equal(simulate(c, sonarPins).sensors.sonar[0].echoUs, 38000);
+  },
+
+  // ---- HC-SR501 ----
+  "HC-SR501：有人 → GPIO17 讀到 1"() {
+    const c = {
+      wires: [wire("v", "hdr:2", "bb:e50"), wire("o", "hdr:11", "bb:e51"), wire("g", "hdr:6", "bb:e52")],
+      parts: [{ id: "pir", type: "pir", pins: ["bb:a50", "bb:a51", "bb:a52"] }],
+    };
+    const pins = { 17: { mode: "input", pull: "none" } };
+    const idle = simulate(c, pins);
+    assert.equal(idle.gpio[17].level, 0);
+    assert.ok(!idle.gpio[17].floating);
+    assert.match(idle.issues.find((i) => i.part === "pir").text, /沒有人/);
+    c.parts[0].motion = true;
+    const moving = simulate(c, pins);
+    assert.equal(moving.gpio[17].level, 1);
+    assert.ok(moving.gpio[17].voltage < 3.4);
+    c.wires[0].a = "hdr:1";
+    assert.match(simulate(c, pins).issues.find((i) => i.part === "pir").text, /4\.5V 以上/);
+  },
+
+  // ---- 蜂鳴器 ----
+  "蜂鳴器（無源）：PWM 50% 才會響，頻率＝PWM 頻率"() {
+    const c = buzzerCircuit("passive");
+    assert.equal(simulate(c, out18(1, [2000, 50])).modules.bz.hz, 2000);
+    assert.ok(!simulate(c, out18(1, [2000, 100])).modules.bz.sounding, "value=0（工作週期 100%）要安靜");
+    const dc = simulate(c, out18(0));
+    assert.ok(!dc.modules.bz.sounding);
+    assert.equal(dc.modules.bz.mode, "dc");
+    assert.ok(dc.issues.some((i) => i.part === "bz" && /PWM 才會響/.test(i.text)));
+  },
+  "蜂鳴器（有源）：低電位就響、高電位安靜"() {
+    const c = buzzerCircuit("active");
+    assert.ok(simulate(c, out18(0)).modules.bz.sounding);
+    assert.ok(!simulate(c, out18(1)).modules.bz.sounding);
+  },
+  "蜂鳴器：VCC 接 5V → 關不掉"() {
+    const c = buzzerCircuit("active", "hdr:2");
+    const s = simulate(c, out18(1));
+    assert.ok(s.modules.bz.sounding);
+    assert.ok(s.issues.some((i) => i.part === "bz" && /關不掉/.test(i.text)));
+  },
+
+  // ---- DHT11 ----
+  "DHT11：SIG 接 GPIO4、VCC 接 3.3V → 接好了"() {
+    const s = simulate(dhtCircuit("hdr:1"), {});
+    const dht = s.sensors.dht[0];
+    assert.ok(dht.ok);
+    assert.deepEqual(dht.gpio, [4]);
+    assert.equal(dht.temp, 26.5);
+    assert.equal(dht.hum, 70);
+    assert.match(s.issues.find((i) => i.part === "dht").text, /board\.D4/);
+    assert.ok(Math.abs(s.gpio[4].voltage - 3.3) < 0.05);
+  },
+  "DHT11：VCC 接 5V → GPIO 會被拉到 5V"() {
+    const s = simulate(dhtCircuit("hdr:2"), {});
+    assert.ok(s.issues.some((i) => i.part === "dht" && /拉到 5V/.test(i.text)));
+    assert.ok(s.issues.some((i) => i.level === "danger" && /GPIO4/.test(i.text)));
+  },
+  "新元件：英文提示裡沒有中文"() {
+    setLang("en");
+    try {
+      const cases = [
+        simulate(segCircuit(), { 5: outHigh, 6: outHigh }), simulate(segCircuit({ resistors: false }), { 5: outHigh }),
+        simulate(sonarCircuit(), sonarPins), simulate(sonarCircuit({ divider: false }), sonarPins),
+        simulate(buzzerCircuit("passive"), out18(0)), simulate(dhtCircuit("hdr:2"), {}),
+      ];
+      for (const s of cases) for (const i of s.issues) assert.doesNotMatch(i.text, /[\u4e00-\u9fff]/, i.text);
+    } finally { setLang("zh"); }
+  },
 };
+
+const outHigh = { mode: "output", level: 1, pull: "none", pwm: null };
+
+// 七段顯示器 5161AS：第 1～5 腳在 bottom 列第 col～col+4 行，第 6～10 腳在 top 列第 col+4～col 行
+//   b 段（第 6 腳，b14）經過 220Ω 接 GPIO5；c 段（第 4 腳，f13）經過 220Ω 接 GPIO6；COM（第 3 腳，f12）接 GND
+function segCircuit({ top = "b", bottom = "f", resistors = true } = {}) {
+  const col = 10;
+  const pins = Array.from({ length: 10 }, (_, i) => (i < 5 ? `bb:${bottom}${col + i}` : `bb:${top}${col + 9 - i}`));
+  return {
+    wires: [
+      wire("com", "hdr:6", "bb:j12"),
+      wire("b", "hdr:29", resistors ? "bb:e24" : "bb:a14"),
+      wire("c", "hdr:31", resistors ? "bb:i23" : "bb:j13"),
+    ],
+    parts: [
+      { id: "seg", type: "sevenseg", pins },
+      ...(resistors ? [
+        { id: "rb", type: "resistor", ohms: 220, pins: ["bb:a14", "bb:a24"] },
+        { id: "rc", type: "resistor", ohms: 220, pins: ["bb:j13", "bb:j23"] },
+      ] : []),
+    ],
+  };
+}
+
+// HC-SR04（Gnd、Echo、Trig、Vcc 插在 a30～a33）：Trig 接 GPIO24、Echo 經 1k／2k 分壓接 GPIO25
+const sonarPins = { 24: { mode: "output", level: 0, pull: "none", pwm: null }, 25: { mode: "input", pull: "none" } };
+function sonarCircuit({ divider = true, vcc = "hdr:2" } = {}) {
+  return {
+    wires: [
+      wire("vcc", vcc, "bb:e33"), wire("gnd", "hdr:6", "bb:e30"), wire("trig", "hdr:18", "bb:e32"),
+      wire("rail", "hdr:9", "bb:top-:2"),
+      divider ? wire("echo", "hdr:22", "bb:e40") : wire("echo", "hdr:22", "bb:e31"),
+    ],
+    parts: [
+      { id: "us", type: "hcsr04", distance: 50, pins: ["bb:a30", "bb:a31", "bb:a32", "bb:a33"] },
+      ...(divider ? [
+        { id: "r1", type: "resistor", ohms: 1000, pins: ["bb:d31", "bb:d40"] },
+        { id: "r2", type: "resistor", ohms: 2000, pins: ["bb:c40", "bb:top-:40"] },
+      ] : []),
+    ],
+  };
+}
+
+// 蜂鳴器模組（VCC、I/O、GND 插在 a55～a57）：I/O 接 GPIO18
+function buzzerCircuit(kind, vcc = "hdr:1") {
+  return {
+    wires: [wire("v", vcc, "bb:e55"), wire("io", "hdr:12", "bb:e56"), wire("g", "hdr:6", "bb:e57")],
+    parts: [{ id: "bz", type: "buzzer", kind, pins: ["bb:a55", "bb:a56", "bb:a57"] }],
+  };
+}
+
+// DHT11（SIG、NC、VCC、GND 插在 a20～a23）：SIG 接 GPIO4（實體腳位 7）
+function dhtCircuit(vcc) {
+  return {
+    wires: [wire("s", "hdr:7", "bb:e20"), wire("v", vcc, "bb:e22"), wire("g", "hdr:6", "bb:e23")],
+    parts: [{ id: "dht", type: "dht11", temp: 26.5, hum: 70, pins: ["bb:a20", "bb:a21", "bb:a22", "bb:a23"] }],
+  };
+}
 
 // MCP3008 的 16 支腳：上排（第 16～9 腳）在 top 列、下排（第 1～8 腳）在 bottom 列，從第 col 行開始
 function mcpPins(col, top = "e", bottom = "f") {

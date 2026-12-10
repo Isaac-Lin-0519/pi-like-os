@@ -583,10 +583,22 @@ def _send(op, chip, gpio=None, **fields):
 
 
 def _on_event(msg):
-   """伺服器通知：網頁上的元件（按鈕等）改變了某支輸入腳的電位"""
-   if msg.get("ev") != "level":
-      return
-   chip_no, gpio, level = msg.get("chip", 0), msg["gpio"], 1 if msg["level"] else 0
+   """
+   伺服器通知：
+     level：網頁上的元件（按鈕等）改變了某支輸入腳的電位
+     pulse：感測器送出一個高電位脈衝（HC-SR04 的 Echo），由 _pulse 依時序產生
+   """
+   ev = msg.get("ev")
+   if ev == "level":
+      _set_input_level(msg.get("chip", 0), msg["gpio"], 1 if msg["level"] else 0)
+   elif ev == "pulse":
+      threading.Thread(target=_pulse, name="lgpio-pulse", daemon=True,
+                       args=(msg.get("chip", 0), msg["gpio"],
+                             int(msg.get("delay_us", 0)), int(msg.get("width_us", 0)))).start()
+
+
+def _set_input_level(chip_no, gpio, level, tick=None):
+   """輸入腳的電位改變：記下新的電位，並依設定的邊緣觸發回呼函式（tick 是事件發生的時間，奈秒）"""
    fire = []
    with _lock:
       for chip in _chips.values():
@@ -600,11 +612,41 @@ def _on_event(msg):
             if (level and line.edge & RISING_EDGE) or (not level and line.edge & FALLING_EDGE):
                fire.append(level ^ line.active_low)
    if fire:
-      tick = time.monotonic_ns()
+      tick = time.monotonic_ns() if tick is None else tick
       for cb in list(_callbacks):
          if cb.chip == chip_no and cb.gpio == gpio:
             for lvl in fire:
                cb.func(chip_no, gpio, lvl, tick)
+
+
+def _sleep_until(tick):
+   while True:
+      left = tick - time.monotonic_ns()
+      if left <= 0:
+         return
+      time.sleep(left / 1e9)
+
+
+def _pulse(chip_no, gpio, delay_us, width_us):
+   """
+   delay_us 微秒後輸入腳變成高電位，維持 width_us 微秒再回到低電位。
+   回呼函式收到的 tick 用預定的時間，所以程式量到的脈衝寬度是準確的（不受網路延遲影響）。
+   """
+   rise = time.monotonic_ns() + delay_us * 1000
+   fall = rise + width_us * 1000
+   _sleep_until(rise)
+   _set_input_level(chip_no, gpio, 1, rise)
+   _sleep_until(fall)
+   _set_input_level(chip_no, gpio, 0, fall)
+
+
+def _pisim_request(op, **fields):
+   """
+   pi-like-os 專用（真正的 lgpio 沒有這個函式）：向虛擬麵包板伺服器查詢資料，
+   例如模擬版 Blinka 用 op="dht" 取得 DHT11 的溫溼度。連不上伺服器時回傳 None。
+   """
+   with _lock:
+      return _bridge.call(op, **fields)
 
 
 def _claim(handle, gpio, mode, lFlags, level=0, edge=BOTH_EDGES):
